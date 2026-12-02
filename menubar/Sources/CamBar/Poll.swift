@@ -32,7 +32,7 @@ struct DisplayState {
         return nil
     }
 
-    // 飛ばしたときにログへ残す生の値
+    // ログへ残す生の値。更新を飛ばした行にも、更新を試した行にも添える
     var text: String {
         "ついている画面 \(lit) 枚、オンラインの画面 \(online) 枚、スリープの通知 \(systemAsleep ? "あり（起きた通知はまだ）" : "なし")"
     }
@@ -187,7 +187,9 @@ enum Cam {
     // 1回ぶんの読み取り。画面がついていて allowRefresh なら --refresh を付け、期限切れの対象を cam に更新させる。
     // 画面が消えていれば読むだけにし、対象（refresh_targets）があれば、飛ばしたことを1行残す。
     // 更新が始まるとき（refreshing の入った1件目が届いたとき）から cam が終わるまで、アイドルスリープを止める。
-    // cam が標準エラーに出した更新の結果も、終わった後にログへ残す。
+    // そのときに「更新を試す」と残し、cam が標準エラーに出した結果は、終わった後に残す。
+    // cam は refreshing を出した後で、10分以内に試した・claude が動いているなどの理由で飛ばすことがある。
+    // そのコマンドは、条件が変わるまで5分ごとに「更新を試す」と「飛ばした」の2行が残る。
     static func poll(display: DisplayState, allowRefresh: Bool, onUsage: (Usage) -> Void) throws {
         let refresh = display.awake && allowRefresh
         var hold: SleepHold?
@@ -199,7 +201,7 @@ enum Cam {
                 let names = refreshing.joined(separator: " ")
                 // 理由は pmset -g assertions に出る。日本語だと空（named: ""）で出るので、英字で書く
                 hold = SleepHold(reason: "CamBar: refreshing expired tokens (\(names))")
-                logLine("期限切れのトークンを更新する（対象: \(names)）")
+                logLine("期限切れのトークンの更新を試す（対象: \(names)。\(display.text)）")
             }
             if let reason = display.skipReason, !targets.isEmpty {
                 logLine("\(reason)ので、期限切れのトークンの更新を飛ばした（対象: \(targets.joined(separator: " "))。\(display.text)）")
@@ -218,15 +220,17 @@ private extension UInt8 {
 // メニューバーに何も出さず、アプリと同じ1回ぶんの読み取り（Cam.poll）を走らせ、届いた JSON を1件1行の要約で
 // 標準出力に出して終わる。ログは標準エラーに出る。画面の状態は引数で決め、本物の画面は見ない。
 //   on: 画面がついている   off: ついている画面が無い   asleep: 画面はついているが、スリープの通知の後
-// CAM_BIN が無ければ断る（本物の ~/.cam/bin/cam で、本物のアカウントの更新を走らせないため）。
-// 走らせ方は tests/cambar_poll_test.sh にある。
+// 一時 HOME と CAM_TEST_* で差し替えた試験からだけ使う。走らせ方は tests/cambar_poll_test.sh にある。
+// CAM_BIN と CAM_TEST_KEYCHAIN が無ければ断る。CAM_BIN が無いと本物の ~/.cam/bin/cam を呼び、
+// CAM_TEST_KEYCHAIN が無いと cam が本物の Keychain を読んで、本物のアカウントの更新を走らせるため。
 func pollPreview(_ args: [String]) -> Never {
     func fail(_ text: String) -> Never {
         FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
         exit(2)
     }
-    guard ProcessInfo.processInfo.environment["CAM_BIN"] != nil else {
-        fail("CAM_BIN が要る。--poll は確かめ用で、本物の cam では走らせない")
+    let env = ProcessInfo.processInfo.environment
+    guard env["CAM_BIN"] != nil, env["CAM_TEST_KEYCHAIN"] != nil else {
+        fail("CAM_BIN と CAM_TEST_KEYCHAIN が要る。--poll は試験用で、本物の cam と Keychain では走らせない")
     }
     guard args.count == 2, args[0] == "--display" else {
         fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep")

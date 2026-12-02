@@ -142,7 +142,8 @@ check "ついている: CamBar の PATH で claude が見つかり、bb を1回�
 check "ついている: claude が走っている間、アイドルスリープを止めている" "$(cut -d' ' -f1 "$CALLS/1/hold")" "1"
 echo "     （スリープ止めが見えたのは、claude の起動から $(cut -d' ' -f2 "$CALLS/1/hold") 回目の確認）"
 check "ついている: 終わったらスリープ止めを外している" "$(pmset -g assertions | grep -c "$HOLD")" "0"
-check "ついている: 更新を始めたことを時刻つきで残す" "$(err_lines "${STAMP}期限切れのトークンを更新する（対象: bb）")" "1"
+check "ついている: 更新を試したことを時刻と生の値つきで残す" \
+    "$(err_lines "${STAMP}期限切れのトークンの更新を試す（対象: bb。ついている画面 1 枚、.*スリープの通知 なし）")" "1"
 check "ついている: cam の更新の結果を時刻つきで残す" "$(err_lines "${STAMP}cam: .*cam refresh bb.*更新した")" "1"
 check "ついている: API は1回ずつ" "$(api_calls)" "aa:1 bb:1 "
 
@@ -199,9 +200,11 @@ else
     echo "skip 前の版の cam（d096787 がこのリポジトリに無い）"
 fi
 
-# 8. CAM_BIN が無ければ --poll は断る（本物の ~/.cam/bin/cam で更新を走らせないため）
+# 8. CAM_BIN か CAM_TEST_KEYCHAIN が無ければ --poll は断る（本物の cam と Keychain で更新を走らせないため）
 scene
 env -u CAM_BIN "$BIN" --poll --display on >"$tmp/out" 2>"$tmp/err" </dev/null
 check "CAM_BIN なしの --poll: 断って終了コード 2、何も走らせない" "$? $(calls) $(wc -c <"$tmp/out" | tr -d ' ')" "2 0 0"
+env -u CAM_TEST_KEYCHAIN "$BIN" --poll --display on >"$tmp/out" 2>"$tmp/err" </dev/null
+check "CAM_TEST_KEYCHAIN なしの --poll: 断って終了コード 2、何も走らせない" "$? $(calls) $(wc -c <"$tmp/out" | tr -d ' ')" "2 0 0"
 
 exit $fail
