@@ -57,10 +57,10 @@ setup() {
 }
 proc() { echo "$1|$2|$3|$4|$5" >>"$CAM_TEST_PROCS"; }            # proc <pid> <ppid> <tty> <lstart> <args>
 unproc() { grep -v "^$1|" "$CAM_TEST_PROCS" >"$tmp/p.t"; mv "$tmp/p.t" "$CAM_TEST_PROCS"; }
-# sess <pid> <ID> [kind] [procStart] : ~/.claude/sessions/<pid>.json を置く
+# sess <pid> <ID> [kind] [procStart] [entrypoint] : ~/.claude/sessions/<pid>.json を置く
 sess() {
-    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"%s","procStart":"%s"}\n' \
-        "$1" "$2" "$tmp/work" "${3:-interactive}" "${4:-$T1}" >"$HOME/.claude/sessions/$1.json"
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","kind":"%s","procStart":"%s","entrypoint":"%s"}\n' \
+        "$1" "$2" "$tmp/work" "${3:-interactive}" "${4:-$T1}" "${5-cli}" >"$HOME/.claude/sessions/$1.json"
 }
 talk() { echo '{"type":"user"}' >"$HOME/.claude/projects/-w/$1.jsonl"; }   # talk <ID> : 会話を保存する
 # record <claude の pid> <ID> [cwd] : SessionStart の hook と同じ入力で cam re --record を呼ぶ。
@@ -120,25 +120,46 @@ for a in --resume -r -c --continue --session-id --fork-session; do
     check "断る: 引数の $a" "$(rc) $(launched)" "1 "
 done
 
-# 5. claude -p は記録を上書きしない（-p には sessions のファイルが無い）
+# 5. claude -p は記録を上書きしない（-p も sessions のファイルを書く。kind は interactive で、entrypoint が sdk-cli になる）
 setup
 open_session 200 "$S1" "claude --dangerously-skip-permissions"
 talk "$S1"
 close_session 200
 proc 210 100 ttys001 "$T9" "claude -p say ok"
+sess 210 "$S2" interactive "$T9" sdk-cli
 record 210 "$S2"
 talk "$S2"
-unproc 210
+close_session 210
 check "-p: 記録は増えない" "$(records)" "1"
 run_re
 check "-p: 対話のセッションを再開する" "$(launched)" "launched aa --dangerously-skip-permissions --resume $S1"
 
-# 6. kind が interactive でないセッションは記録しない
+# 6. kind が interactive で、entrypoint が cli のセッションだけを記録する
 setup
 proc 200 100 ttys001 "$T1" "claude"
-sess 200 "$S1" sdk
+sess 200 "$S1" bg
 record 200 "$S1"
 check "kind: interactive でなければ記録しない" "$(records)" "0"
+sess 200 "$S1" interactive "$T1" ""
+record 200 "$S1"
+check "entrypoint: 無ければ記録しない" "$(records)" "0"
+
+# 6-2. 起動時の SessionStart は、sessions のファイルが書かれる前に走る。hook が始まった後にファイルが現れても記録する
+setup
+proc 200 100 ttys001 "$T1" "claude --dangerously-skip-permissions"
+(sleep 0.5; sess 200 "$S1") &
+record 200 "$S1"
+wait
+check "遅れて現れる sessions のファイル: 記録する" "$(records)" "1"
+check "遅れて現れる sessions のファイル: 何も出さず 0" "$(cat "$tmp/rec.out")$(cat "$tmp/rec.rc")" "0"
+
+# 6-3. sessions のファイルが現れなければ、記録せずに hook の時間切れ（5秒）より前に終わる
+setup
+proc 200 100 ttys001 "$T1" "claude"
+t=$SECONDS
+record 200 "$S1"
+check "現れない sessions のファイル: 記録せず、何も出さず 0" "$(records)$(cat "$tmp/rec.out")$(cat "$tmp/rec.rc")" "00"
+check "現れない sessions のファイル: 5秒より前に終わる" "$(( SECONDS - t < 5 ))" "1"
 
 # 7. tty の無い claude、端末のアプリから直接起動された claude は記録しない
 setup
@@ -146,6 +167,11 @@ proc 200 100 "??" "$T1" "claude"
 sess 200 "$S1"
 record 200 "$S1"
 check "tty なし: 記録しない" "$(ls "$HOME/.cam/re" 2>/dev/null | wc -l | tr -d ' ')" "0"
+setup
+proc 200 100 "??" "$T1" "claude"
+t=$SECONDS
+record 200 "$S1"
+check "tty なし: sessions のファイルを待たずに終わる" "$(( SECONDS - t <= 1 ))" "1"
 setup
 proc 50 1 "??" "$T0" "terminal-app"
 proc 200 50 ttys001 "$T1" "claude"

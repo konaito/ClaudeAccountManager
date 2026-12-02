@@ -1154,6 +1154,7 @@ cmd_refresh() {
 # tty の名前は閉じた端末のものが別の端末で使い回されるので、tty だけでは無関係の古いセッションを開いてしまう。
 RE_DIR="$CAM_HOME/re"   # 端末（tty の名前）ごとに1ファイル。1行に1件の JSON で、新しいものが下
 RE_KEEP=20              # 1ファイルに残す件数
+RE_WAIT=20              # 記録の前に ~/.claude/sessions/<pid>.json を待つ回数（0.1 秒おき。20 回で 2 秒）
 RE_MARK="# cam-re"      # settings.json の中で cam re の hook を見分ける目印
 RE_HOOK="\"\$HOME/.cam/bin/cam\" re --record >/dev/null 2>&1 || true $RE_MARK"
 # 記録から読んで claude に渡してよい語（権限の指定とその値）。記録のファイルにほかの語があっても渡さない
@@ -1206,11 +1207,27 @@ perm_of_args() {
     if [[ ${#out[@]} -eq 0 ]]; then echo '[]'; else printf '%s\n' "${out[@]}" | jq -R . | jq -sc .; fi
 }
 
+# ~/.claude/sessions/<claude の pid>.json の「kind entrypoint」を出す。読めなければ何も出さない。
+# 起動時の SessionStart は、Claude Code がこのファイルを書く前に走る（2.1.334 では、hook が始まった時点でファイルは無く、
+# 0.04〜0.11 秒後に現れた）。読めるまで 0.1 秒おきに RE_WAIT 回まで待つ。/clear と /resume のときは既にあるので待たない。
+re_session_kind() {
+    local f="$MASTER/sessions/$1.json" i=0 v
+    while :; do
+        v=$(jq -r 'select(type == "object" and (.kind | type) == "string") | "\(.kind) \(.entrypoint // "")"' "$f" 2>/dev/null) || v=""
+        [[ -n "$v" || $i -ge $RE_WAIT ]] && break
+        i=$((i + 1))
+        sleep 0.1
+    done
+    echo "$v"
+}
+
 # SessionStart の hook から呼ばれる。標準入力の JSON（session_id、cwd、transcript_path）を、claude のいる端末の記録に1行足す。
 # 記録するのは、端末で動く対話のセッションだけ。次のどれかに当たれば何もしない。
-#   - ~/.claude/sessions/<claude の pid>.json が無いか、kind が interactive でない（claude -p にはこのファイルが無い。
-#     ID の一致は見ない。/resume の直後は、このファイルがまだ前の ID のままのことがある）
 #   - claude に tty が無い、または claude の親が同じ tty にいない（端末のアプリから直接起動されたもの）
+#   - ~/.claude/sessions/<claude の pid>.json が現れないか、kind が interactive でないか、entrypoint が cli でない
+#     （claude -p もこのファイルを書く。kind は interactive で、entrypoint が sdk-cli になる。
+#     ID の一致は見ない。/resume の直後は、このファイルがまだ前の ID のままのことがある）
+# tty を先に見るのは、tty の無い起動（SDK、launchd など）で sessions のファイルを待たないため。
 # hook の標準出力は会話に差し込まれるので、何も出さない。失敗してもセッションの起動を止めないよう、いつも 0 で終わる
 # （cmd_re が出力を捨て、失敗を無視する）。
 re_record() {
@@ -1221,7 +1238,6 @@ re_record() {
     [[ "$event" == SessionStart && "$id" =~ ^[0-9A-Za-z-]+$ && -n "$cwd" ]] || return 0
     pid=${CAM_TEST_CLAUDE_PID:-${CLAUDE_PID:-$PPID}}
     [[ "$pid" =~ ^[0-9]+$ ]] || return 0
-    [[ "$(jq -r '.kind // ""' "$MASTER/sessions/$pid.json" 2>/dev/null)" == interactive ]] || return 0
     tty=$(proc_field "$pid" tty)
     [[ "$tty" =~ ^[A-Za-z0-9]+$ ]] || return 0
     shell=$(proc_field "$pid" ppid)
@@ -1230,6 +1246,7 @@ re_record() {
     [[ "$stty" == "$tty" ]] || return 0
     start=$(proc_field "$shell" lstart)
     [[ -n "$start" ]] || return 0
+    [[ "$(re_session_kind "$pid")" == "interactive cli" ]] || return 0
     perm=$(perm_of_args "$(proc_field "$pid" args)")
     line=$(jq -cn --arg id "$id" --arg cwd "$cwd" --arg tr "$tr" --arg start "$start" \
         --argjson at "$(date +%s)" --argjson shell "$shell" --argjson claude "$pid" --argjson perm "$perm" \

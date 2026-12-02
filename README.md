@@ -228,7 +228,9 @@ cam re --model opus    # 残りの引数は cam auto にそのまま渡す
 hook は SessionStart で動き、`~/.cam/re/<tty の名前>` に1行ずつ足します。1行は、セッションの ID、起動したフォルダ、会話のファイルのパス、claude の親であるシェルの pid と開始時刻、権限の指定、時刻です。端末ごとに新しい20件を残します。
 
 - 端末は、tty の名前と、claude を起動したシェルの pid と開始時刻の組で見分けます。tty の名前は閉じた端末のものが別の端末で使い回されるので、シェルが違えば記録が無いものとして扱います
-- 記録するのは端末で動く対話のセッションだけです。`claude -p` は記録しません（`~/.claude/sessions/<pid>.json` があり、`kind` が `interactive` のものだけを記録します）
+- 記録するのは端末で動く対話のセッションだけです。`~/.claude/sessions/<claude の pid>.json` の `kind` が `interactive` で、`entrypoint` が `cli` のものだけを記録します。`claude -p` もこのファイルを書きますが、`entrypoint` が `sdk-cli` なので記録しません
+- 起動時の SessionStart は、Claude Code がこのファイルを書く前に動きます。hook は tty を先に確かめ、ファイルを読めるまで0.1秒おきに最大2秒待ちます。tty の無い起動では待ちません
+- hook の所要時間は、Claude Code 2.1.334 で、対話の起動が0.08〜0.21秒（10回）、端末で打った `claude -p` が0.08〜0.18秒（5回）、tty の無い `claude -p` が0.03〜0.05秒（5回）でした
 - `/clear` と `/resume` でセッションの ID が変わると、SessionStart が新しい ID で動くので、記録も新しい ID になります
 - SessionEnd は使いません。`kill -9` で終わったセッションでは動かないためです
 
