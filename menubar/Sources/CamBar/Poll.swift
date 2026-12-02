@@ -1,0 +1,260 @@
+// cam を走らせる側。使用率の読み取りと、期限切れのトークンの更新（issue #32）。
+// 更新そのものは `cam usage --json --refresh` に任せる。CamBar が決めるのは、いま更新を走らせてよいかだけ。
+import AppKit
+import CoreGraphics
+
+// LaunchAgent の標準エラー（~/Library/Logs/cam-menubar.err.log）に、時刻を付けて1行残す
+func logLine(_ text: String) {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    FileHandle.standardError.write("\(f.string(from: Date())) \(text)\n".data(using: .utf8)!)
+}
+
+// 画面の状態。更新（claude -p /usage）を走らせてよいのは、画面がついているときだけにする。
+// 夜の DarkWake（2〜45秒でスリープに戻る）の間に走らせると、更新を送ったまま保存の前に止まり、
+// 次の更新でそのアカウントがログアウトする恐れがある。
+// DarkWake を直接知る公開の API は無い（Apple の DTS の回答 https://developer.apple.com/forums/thread/770517）ので、
+// 次の2つを両方満たすときだけ「ついている」とする。
+//   lit > 0        オンラインの画面に、CGDisplayIsActive が真で CGDisplayIsAsleep が偽のものがある
+//   !systemAsleep  NSWorkspace の willSleepNotification の後に、didWakeNotification が来ている
+// どちらかを満たさなければ更新を飛ばす。読み取りは画面が消えていても続ける。
+struct DisplayState {
+    let online: Int
+    let lit: Int
+    let systemAsleep: Bool
+
+    var awake: Bool { skipReason == nil }
+
+    // 更新を走らせない理由。走らせてよければ nil
+    var skipReason: String? {
+        if lit == 0 { return "画面が消えている" }
+        if systemAsleep { return "スリープに入った後で、起きた通知がまだ来ていない" }
+        return nil
+    }
+
+    // ログへ残す生の値。更新を飛ばした行にも、更新を試した行にも添える
+    var text: String {
+        "ついている画面 \(lit) 枚、オンラインの画面 \(online) 枚、スリープの通知 \(systemAsleep ? "あり（起きた通知はまだ）" : "なし")"
+    }
+
+    // 画面の一覧を取れないときは、ついていないものとして扱う
+    static func current(systemAsleep: Bool) -> DisplayState {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var n: UInt32 = 0
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &n) == .success else {
+            return DisplayState(online: 0, lit: 0, systemAsleep: systemAsleep)
+        }
+        let lit = ids.prefix(Int(n)).filter { CGDisplayIsActive($0) != 0 && CGDisplayIsAsleep($0) == 0 }.count
+        return DisplayState(online: Int(n), lit: lit, systemAsleep: systemAsleep)
+    }
+}
+
+// スリープに入る通知と、起きた通知を見る。上の DTS の回答では、didWakeNotification は完全に起きたときの通知で、
+// DarkWake は起きたうちに数えない（この機械の DarkWake では確かめていない）。
+// 登録先は NSWorkspace.shared.notificationCenter（NotificationCenter.default には届かない）。
+// 起きた通知を取りこぼすと asleep が true のまま残り、CamBar を起動し直すまで更新を走らせない。
+// 通知を受けた時刻はログに残すので、pmset -g log と突き合わせられる。
+final class PowerWatch {
+    private(set) var asleep = false
+    private var observers: [NSObjectProtocol] = []
+
+    init() {
+        let center = NSWorkspace.shared.notificationCenter
+        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.asleep = true
+            logLine("スリープに入る通知を受けた。起きた通知が来るまで、トークンの更新は走らせない")
+        })
+        observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.asleep = false
+            logLine("起きた通知を受けた")
+        })
+    }
+}
+
+// 更新の間だけアイドルスリープを止める（pmset -g assertions の PreventUserIdleSystemSleep）。
+// 蓋を閉じたときなどのスリープは止まらず、DarkWake の間は働かない（IOPMLib.h）。画面の判定の代わりにはならない。
+// claude は外から止めない決まりなので、終わらないときに備え、上限を過ぎたらスリープ止めだけを外す。
+final class SleepHold {
+    // 上限（秒）。CamBar が読みに行く間隔と同じにしてある
+    static let limit: TimeInterval = 300
+    private let lock = NSLock()
+    private var token: NSObjectProtocol?
+
+    init(reason: String) {
+        token = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled, reason: reason)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + SleepHold.limit) { [weak self] in
+            if self?.end() == true {
+                logLine("トークンの更新が \(Int(SleepHold.limit)) 秒たっても終わらないので、スリープ止めだけを外した（claude は止めていない）")
+            }
+        }
+    }
+
+    // 外したら true。もう外してあれば false
+    @discardableResult
+    func end() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let token else { return false }
+        ProcessInfo.processInfo.endActivity(token)
+        self.token = nil
+        return true
+    }
+}
+
+// 別のスレッドで読んだ標準エラーを受け取る入れ物
+private final class DataBox: @unchecked Sendable {
+    var data = Data()
+}
+
+enum Cam {
+    // 試すときは CAM_BIN で別の cam を指せる
+    static let path = ProcessInfo.processInfo.environment["CAM_BIN"] ?? NSHomeDirectory() + "/.cam/bin/cam"
+
+    // cam に渡す PATH。launchd から起動した CamBar の PATH は /usr/bin:/bin:/usr/sbin:/sbin で、
+    // cam が使う jq（Homebrew のとき）も、更新で走らせる claude（~/.local/bin）も入っていない。
+    // cam は環境変数の HOME を見るので、ここも HOME を先に使う
+    static var searchPath: String {
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        return "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    }
+
+    // たまった標準出力の先頭から、JSON 1件ぶんを取り出す。まだ1件に足りなければ nil を返す。
+    // cam usage --json --refresh は1行に1件ずつ出す。cam usage --json と、--refresh を知らない前の版の cam は、
+    // 複数行に整形した1件を出す。どちらも読めるよう、改行のたびに、先頭からそこまでが1件として読めるかを試す
+    static func takeUsage(_ buf: inout Data) -> Usage? {
+        var from = buf.startIndex
+        while let newline = buf[from...].firstIndex(of: 0x0A) {
+            if let usage = try? JSONDecoder().decode(Usage.self, from: Data(buf[..<newline])) {
+                buf = Data(buf[buf.index(after: newline)...])
+                return usage
+            }
+            from = buf.index(after: newline)
+        }
+        return nil
+    }
+
+    // cam usage --json を1回走らせ、JSON が1件届くたびに onUsage を呼ぶ（呼ぶのは、この関数を呼んだスレッド）。
+    // refresh が true なら --refresh を付ける。--json は必ず先に置く（前の版の cam は1つ目の引数だけを見る）。
+    // cam が標準エラーに出した行を返す。
+    @discardableResult
+    static func usage(refresh: Bool, onUsage: (Usage) -> Void) throws -> [String] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = refresh ? ["usage", "--json", "--refresh"] : ["usage", "--json"]
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = searchPath
+        p.environment = env
+        let out = Pipe(), err = Pipe()
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = out
+        p.standardError = err
+        try p.run()
+        // 標準エラーは別のスレッドで読む。更新の進み具合が出るので、標準出力を読み終わるまでためない
+        let errBox = DataBox()
+        let group = DispatchGroup()
+        DispatchQueue.global(qos: .utility).async(group: group) {
+            errBox.data = err.fileHandleForReading.readDataToEndOfFile()
+        }
+        var buf = Data()
+        var count = 0
+        while true {
+            let chunk = out.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            buf.append(chunk)
+            while let usage = takeUsage(&buf) {
+                onUsage(usage)
+                count += 1
+            }
+        }
+        p.waitUntilExit()
+        group.wait()
+        let errText = String(data: errBox.data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard p.terminationStatus == 0 else {
+            throw NSError(domain: "cam", code: Int(p.terminationStatus),
+                          userInfo: [NSLocalizedDescriptionKey: errText.isEmpty ? "cam usage が失敗した（終了コード \(p.terminationStatus)）" : errText])
+        }
+        // 改行で終わらない最後の1件
+        if buf.contains(where: { !$0.isASCIIWhitespace }) {
+            onUsage(try JSONDecoder().decode(Usage.self, from: buf))
+            count += 1
+        }
+        guard count > 0 else {
+            throw NSError(domain: "cam", code: 0, userInfo: [NSLocalizedDescriptionKey: "cam usage が何も出さなかった"])
+        }
+        return errText.split(separator: "\n").map(String.init)
+    }
+
+    // 1回ぶんの読み取り。画面がついていて allowRefresh なら --refresh を付け、期限切れの対象を cam に更新させる。
+    // 画面が消えていれば読むだけにし、対象（refresh_targets）があれば、飛ばしたことを1行残す。
+    // 更新が始まるとき（refreshing の入った1件目が届いたとき）から cam が終わるまで、アイドルスリープを止める。
+    // そのときに「更新を試す」と残し、cam が標準エラーに出した結果は、終わった後に残す。
+    // cam は refreshing を出した後で、10分以内に試した・claude が動いているなどの理由で飛ばすことがある。
+    // そのコマンドは、条件が変わるまで5分ごとに「更新を試す」と「飛ばした」の2行が残る。
+    static func poll(display: DisplayState, allowRefresh: Bool, onUsage: (Usage) -> Void) throws {
+        let refresh = display.awake && allowRefresh
+        var hold: SleepHold?
+        defer { hold?.end() }
+        let lines = try usage(refresh: refresh) { usage in
+            let targets = usage.refresh_targets ?? []
+            let refreshing = usage.refreshing ?? []
+            if refresh, !refreshing.isEmpty, hold == nil {
+                let names = refreshing.joined(separator: " ")
+                // 理由は pmset -g assertions に出る。日本語だと空（named: ""）で出るので、英字で書く
+                hold = SleepHold(reason: "CamBar: refreshing expired tokens (\(names))")
+                logLine("期限切れのトークンの更新を試す（対象: \(names)。\(display.text)）")
+            }
+            if let reason = display.skipReason, !targets.isEmpty {
+                logLine("\(reason)ので、期限切れのトークンの更新を飛ばした（対象: \(targets.joined(separator: " "))。\(display.text)）")
+            }
+            onUsage(usage)
+        }
+        lines.forEach { logLine($0) }
+    }
+}
+
+private extension UInt8 {
+    var isASCIIWhitespace: Bool { self == 0x20 || self == 0x0A || self == 0x0D || self == 0x09 }
+}
+
+// 確かめ用。CamBar --poll --display on|off|asleep
+// メニューバーに何も出さず、アプリと同じ1回ぶんの読み取り（Cam.poll）を走らせ、届いた JSON を1件1行の要約で
+// 標準出力に出して終わる。ログは標準エラーに出る。画面の状態は引数で決め、本物の画面は見ない。
+//   on: 画面がついている   off: ついている画面が無い   asleep: 画面はついているが、スリープの通知の後
+// 一時 HOME と CAM_TEST_* で差し替えた試験からだけ使う。走らせ方は tests/cambar_poll_test.sh にある。
+// CAM_BIN と CAM_TEST_KEYCHAIN が無ければ断る。CAM_BIN が無いと本物の ~/.cam/bin/cam を呼び、
+// CAM_TEST_KEYCHAIN が無いと cam が本物の Keychain を読んで、本物のアカウントの更新を走らせるため。
+func pollPreview(_ args: [String]) -> Never {
+    func fail(_ text: String) -> Never {
+        FileHandle.standardError.write((text + "\n").data(using: .utf8)!)
+        exit(2)
+    }
+    let env = ProcessInfo.processInfo.environment
+    guard env["CAM_BIN"] != nil, env["CAM_TEST_KEYCHAIN"] != nil else {
+        fail("CAM_BIN と CAM_TEST_KEYCHAIN が要る。--poll は試験用で、本物の cam と Keychain では走らせない")
+    }
+    guard args.count == 2, args[0] == "--display" else {
+        fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep")
+    }
+    let display: DisplayState
+    switch args[1] {
+    case "on": display = DisplayState(online: 1, lit: 1, systemAsleep: false)
+    case "off": display = DisplayState(online: 1, lit: 0, systemAsleep: false)
+    case "asleep": display = DisplayState(online: 1, lit: 1, systemAsleep: true)
+    default: fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep")
+    }
+    do {
+        try Cam.poll(display: display, allowRefresh: true) { usage in
+            let accounts = usage.accounts.map { a in
+                "\(a.name):\(a.status ?? "?"):\(a.five_hour.map { String(Int($0)) } ?? "-")"
+            }
+            print("usage best=\(usage.best ?? "-")"
+                + " refreshing=\((usage.refreshing ?? []).joined(separator: ","))"
+                + " targets=\((usage.refresh_targets ?? []).joined(separator: ","))"
+                + " accounts=\(accounts.joined(separator: ","))")
+        }
+        exit(0)
+    } catch {
+        FileHandle.standardError.write("\(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}

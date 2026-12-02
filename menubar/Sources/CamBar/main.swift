@@ -1,5 +1,6 @@
 // CamBar: cam のコマンドごとの使用率をメニューバーに出す。
 // 使用率は `cam usage --json` の結果だけを使い、取得の仕組みは cam 側に1本化する。
+// 画面がついている間は `--refresh` を付け、トークンの期限切れで値の分からないコマンドを cam に更新させる（Poll.swift）。
 // アカウントの切り替えはしない（起動は端末で cam auto か各コマンドを使う）。
 import AppKit
 import SwiftUI
@@ -23,36 +24,12 @@ struct Usage: Decodable {
     let best: String?
     // cam auto の選び方。normal・fallback・none（値の分かる全コマンドが上限）・unknown（判定できない）。古い cam には無い
     let choice: String?
+    // トークンの期限切れで値の分からないコマンド。cam usage --json --refresh が更新する対象。古い cam には無い
+    let refresh_targets: [String]?
+    // いま cam が更新しているコマンド。--refresh の1件目にだけ入る。更新の cam が終わるまで、アプリがこの値を保つ
+    var refreshing: [String]?
     let fetched_at: Double
     let accounts: [Account]
-}
-
-enum Cam {
-    // 試すときは CAM_BIN で別の cam を指せる
-    static let path = ProcessInfo.processInfo.environment["CAM_BIN"] ?? NSHomeDirectory() + "/.cam/bin/cam"
-
-    // launchd から起動すると PATH に Homebrew が入らず、cam が使う jq が見つからない
-    static func usage() throws -> Usage {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = ["usage", "--json"]
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        p.environment = env
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        let errData = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        guard p.terminationStatus == 0 else {
-            let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw NSError(domain: "cam", code: Int(p.terminationStatus),
-                          userInfo: [NSLocalizedDescriptionKey: msg?.isEmpty == false ? msg! : "cam usage が失敗した（終了コード \(p.terminationStatus)）"])
-        }
-        return try JSONDecoder().decode(Usage.self, from: data)
-    }
 }
 
 func percent(_ v: Double?) -> String {
@@ -86,6 +63,9 @@ func isStale(_ a: Account, fetchedAt: Double) -> Bool {
     return fetchedAt - asOf > staleSeconds
 }
 
+// 更新中のコマンドの、理由の欄に出す文
+let refreshingText = "トークンを更新中…"
+
 func resetText(_ epoch: Double?, _ format: String) -> String {
     guard let epoch else { return "" }
     let f = DateFormatter()
@@ -113,11 +93,13 @@ struct UsageView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     ForEach(usage.accounts) { a in
-                        row(a, best: a.name == usage.best, stale: isStale(a, fetchedAt: usage.fetched_at))
+                        // 更新中のコマンドは、理由の代わりに更新中だと出す
+                        let refreshing = usage.refreshing?.contains(a.name) == true
+                        row(a, best: a.name == usage.best, stale: isStale(a, fetchedAt: usage.fetched_at), refreshing: refreshing)
                         // 控えの値の理由（トークンの期限切れなど）は、名前の列を広げないよう行の下に全幅で出す
                         if a.status == "cached", a.five_hour != nil, let reason = a.reason {
                             GridRow {
-                                Text(reason)
+                                Text(refreshing ? refreshingText : reason)
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                                     .gridCellColumns(5)
@@ -142,7 +124,7 @@ struct UsageView: View {
     }
 
     @ViewBuilder
-    func row(_ a: Account, best: Bool, stale: Bool) -> some View {
+    func row(_ a: Account, best: Bool, stale: Bool, refreshing: Bool) -> some View {
         GridRow {
             VStack(alignment: .leading, spacing: 1) {
                 // cam auto が選ぶコマンドには * を付ける
@@ -154,8 +136,13 @@ struct UsageView: View {
             }
             if a.five_hour == nil {
                 Text("不明").foregroundStyle(.secondary)
-                Text(a.reason ?? "一度 \(a.name) を起動すると直る").font(.system(size: 10)).foregroundStyle(.secondary)
-                    .gridCellColumns(3)
+                if refreshing {
+                    // 短い文なので、5時間枠のリセットの列だけに置く。3列にまたがせると、Grid が名前と週次の列を縮める
+                    Text(refreshingText).font(.system(size: 10)).foregroundStyle(.secondary)
+                } else {
+                    Text(a.reason ?? "一度 \(a.name) を起動すると直る").font(.system(size: 10)).foregroundStyle(.secondary)
+                        .gridCellColumns(3)
+                }
             } else {
                 // 古い控えの5時間枠は 0% と出さない（使えるように見えるため）。週次はリセット前なら意味があるので出す
                 if stale {
@@ -177,7 +164,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     var usage: Usage?
     var error: String?
+    // 読み取り中。最初の JSON が届くか、cam が終わるまで
     var loading = false
+    // 読み取りの通し番号。更新の cam は1件目の後も動き続け、その間に次の読み取りが始まることがある。
+    // 後から届いた前の回の JSON で、次の回の「読み取り中」を消さないために使う
+    var pollCount = 0
+    // --refresh を付けた cam が動いている。終わるまで次の --refresh は出さず、読むだけにする。
+    // claude は外から止めないので、終わらないことがあっても表示は止めない
+    var refreshRunning = false
+    // 更新中のコマンド。更新の cam が終わるまで、届いた JSON の refreshing をこの値にそろえる
+    var refreshingNow: [String] = []
+    let power = PowerWatch()
     var timer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -224,25 +221,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func refreshNow() { refresh() }
 
+    // 使用率を読む。画面がついていれば、期限切れで値の分からないコマンドを cam に更新させる。
+    // 更新の対象があるとき、cam は今の値を先に出し、更新してから取り直した値をもう1件出す。
+    // 1件目で表示を替えるので、更新（1コマンド数秒）の間も表示は待たせない
     func refresh() {
         guard !loading else { return }
         loading = true
+        pollCount += 1
+        let poll = pollCount
+        let display = DisplayState.current(systemAsleep: power.asleep)
+        let allowRefresh = !refreshRunning
+        let withRefresh = display.awake && allowRefresh
+        if withRefresh { refreshRunning = true }
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let result = Result { try Cam.usage() }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.loading = false
-                switch result {
-                case .success(let u):
-                    self.usage = u
-                    self.error = nil
-                case .failure(let e):
-                    // 前回の値は残し、失敗したことだけ出す
-                    self.error = e.localizedDescription
+            let result = Result {
+                try Cam.poll(display: display, allowRefresh: allowRefresh) { u in
+                    DispatchQueue.main.async { self?.received(u, poll: poll, withRefresh: withRefresh) }
                 }
-                self.updateTitle()
             }
+            DispatchQueue.main.async { self?.finished(result, poll: poll, withRefresh: withRefresh) }
         }
+    }
+
+    // JSON が1件届いた
+    func received(_ u: Usage, poll: Int, withRefresh: Bool) {
+        if poll == pollCount { loading = false }
+        if withRefresh { refreshingNow = u.refreshing ?? [] }
+        var u = u
+        u.refreshing = refreshingNow
+        usage = u
+        error = nil
+        updateTitle()
+    }
+
+    // cam が終わった
+    func finished(_ result: Result<Void, Error>, poll: Int, withRefresh: Bool) {
+        if poll == pollCount { loading = false }
+        if withRefresh {
+            refreshRunning = false
+            refreshingNow = []
+            usage?.refreshing = []
+        }
+        if case .failure(let e) = result {
+            // 前回の値は残し、失敗したことだけ出す
+            error = e.localizedDescription
+        }
+        updateTitle()
     }
 
     // メニューバーには cam auto が選ぶコマンドとその5時間枠を出す
@@ -264,9 +288,29 @@ func menuTitle(_ usage: Usage?, error: String?) -> String {
     }
 }
 
-// AppDelegate はメニューバーに項目を作るので、描くだけのときはその前に終わる
-if CommandLine.arguments.count > 1, CommandLine.arguments[1] == "--render" {
-    MainActor.assumeIsolated { renderPreview(Array(CommandLine.arguments.dropFirst(2))) }
+// AppDelegate はメニューバーに項目を作るので、確かめ用の引数のときはその前に終わる。
+// -- で始まる知らない引数ではアプリを起動しない（確かめのつもりの打ち間違いで、メニューバーに2つ目を出さないため）
+let arguments = Array(CommandLine.arguments.dropFirst())
+if let mode = arguments.first, mode.hasPrefix("--") {
+    let rest = Array(arguments.dropFirst())
+    switch mode {
+    case "--render":
+        MainActor.assumeIsolated { renderPreview(rest) }
+    case "--poll":
+        pollPreview(rest)
+    case "--print-path":
+        // cam に渡す PATH。試験が、この PATH で claude が偽物を指すことを確かめるのに使う
+        print(Cam.searchPath)
+        exit(0)
+    case "--display-state":
+        // いまの画面の判定を出す（スリープの通知は見ない）
+        let display = DisplayState.current(systemAsleep: false)
+        print("\(display.awake ? "ついている" : "消えている")（\(display.text)）")
+        exit(0)
+    default:
+        FileHandle.standardError.write("知らない引数: \(mode)（--render、--poll、--print-path、--display-state）\n".data(using: .utf8)!)
+        exit(2)
+    }
 }
 
 let app = NSApplication.shared

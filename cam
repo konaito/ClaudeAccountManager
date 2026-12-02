@@ -593,6 +593,7 @@ oauth_of() {
 # /api/oauth/usage は公開されていない API で、低い頻度でも 429 を返すことがある。
 # CAM_TEST_API にファイルを渡すと、API を呼ばずにその中身を「本文、改行、HTTP の状態コード」として使う（試験用）。
 # ディレクトリを渡すと、その中の <名前> のファイルを同じように使う。
+# CAM_TEST_API_LOG にファイルを渡すと、API を呼ぶところまで進むたびに名前を1行足す（呼んだ回数を数える試験用）。
 usage_of() {
     local oauth tok exp res code body line
     oauth=$(oauth_of "$1")
@@ -603,6 +604,7 @@ usage_of() {
         echo "notoken - - 0 0 expired"
         return 0
     fi
+    [[ -z "${CAM_TEST_API_LOG:-}" ]] || echo "$1" >>"$CAM_TEST_API_LOG"
     if [[ -d "${CAM_TEST_API:-}" ]]; then
         res=$(cat "$CAM_TEST_API/$1")
     elif [[ -n "${CAM_TEST_API:-}" ]]; then
@@ -803,8 +805,13 @@ print_usage_rows() {
 # best は cam auto が選ぶコマンドで、選べないときは null。
 # choice は choose_of の結果（normal・fallback・none・unknown）。
 # next_available は choice が none のとき、いちばん早く戻るコマンドとその時刻（分からなければ null）。
+# refresh_targets は、トークンの期限切れで値の分からないコマンドの名前（auto_refresh_targets）。
+# cam usage --json --refresh が更新する対象で、--json だけのときは出すだけで更新しない。
+# refreshing は、この JSON を出した後に cam が更新するコマンドの名前。--refresh の1件目にだけ入り、ほかは空。
+# $5 と $6 に、それぞれの名前を改行区切りで渡す。
 usage_json() {
-    local rows="$1" mode="$2" best="$3" next_at="$4" name st five seven r5 r7 at why email
+    local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}"
+    local name st five seven r5 r7 at why email
     while read -r name st five seven r5 r7 at why; do
         [[ -n "$name" ]] || continue
         if [[ -d "$PROFILES/$name" ]]; then
@@ -822,11 +829,13 @@ usage_json() {
               five_hour: ($five | num), seven_day: ($seven | num),
               five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at)}'
     done <<<"$rows" | jq -s --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
-        --argjson now "$(date +%s)" \
-        '{best: (if ($mode == "normal" or $mode == "fallback") and $best != "" then $best else null end),
+        --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "$(date +%s)" \
+        'def names: split("\n") | map(select(. != ""));
+         {best: (if ($mode == "normal" or $mode == "fallback") and $best != "" then $best else null end),
           choice: $mode,
           next_available: (if $mode == "none" and $best != "-" and $best != ""
                            then {name: $best, at: ($next_at | tonumber)} else null end),
+          refresh_targets: ($targets | names), refreshing: ($refreshing | names),
           fetched_at: $now, accounts: .}'
 }
 
@@ -839,12 +848,43 @@ next_text() {
     fi
 }
 
+# cam usage [--json [--refresh]]
+# cam usage と cam usage --json は読むだけで、トークンは更新しない。
+# cam usage --json --refresh はメニューバーのアプリ（CamBar）用の入口（issue #32）。JSON を1行に1件ずつ出す。
+#   トークンの期限切れで値の分からないコマンド（auto_refresh_targets。cam auto が更新するのと同じ対象）が
+#   無ければ、1件だけ出して終わる。使用率の API は --json だけのときと同じ回数しか呼ばない。
+#   あれば、今の値を、refreshing に対象の名前を入れて先に1件出す（アプリは待たずに表示できる）。
+#   続けて auto_refresh で対象を1つずつ更新し、更新できたコマンドだけ取り直した値をもう1件出す。
+#   対象でないコマンドの API は呼び直さない。進み具合は auto_refresh が標準エラーに1行ずつ出す。
+#   更新を飛ばしたときと失敗したときも止めず、終了コードは 0 にする。
 cmd_usage() {
-    local rows mode best next_at
+    local rows mode best next_at targets a json=0 refresh=0
+    for a in "$@"; do
+        case "$a" in
+            --json) json=1 ;;
+            --refresh) refresh=1 ;;
+        esac
+    done
+    if [[ $refresh == 1 ]]; then
+        [[ $json == 1 ]] || die "--refresh は --json と一緒に使います（メニューバー用。手で更新するなら cam refresh）"
+        # CAM_TEST_USAGE は使用率だけを差し替え、Keychain と claude は差し替えない。更新まで進むと本物に触るので断る
+        [[ -z "${CAM_TEST_USAGE:-}" ]] || die "CAM_TEST_USAGE と --refresh は一緒に使えません"
+    fi
     rows=$(collect_usage)
     read -r mode best next_at <<<"$(choose_of <<<"$rows")"
-    if [[ "${1:-}" == --json ]]; then
-        usage_json "$rows" "$mode" "$best" "$next_at"
+    if [[ $json == 1 ]]; then
+        targets=$(auto_refresh_targets <<<"$rows")
+        if [[ $refresh == 0 ]]; then
+            usage_json "$rows" "$mode" "$best" "$next_at" "$targets"
+            return 0
+        fi
+        if [[ -n "$targets" ]]; then
+            usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "$targets" | jq -c .
+            rows=$(auto_refresh "$rows" "$targets")
+            read -r mode best next_at <<<"$(choose_of <<<"$rows")"
+            targets=$(auto_refresh_targets <<<"$rows")
+        fi
+        usage_json "$rows" "$mode" "$best" "$next_at" "$targets" | jq -c .
         return 0
     fi
     [[ -n "$rows" ]] || die "コマンドがありません（cam add）"
@@ -976,6 +1016,12 @@ refresh_one() {
             return 0
         fi
     done
+    # claude が PATH に無ければ走らせない。試した時刻も残さない（残すと、走らせていないのに次の10分は試せない）。
+    # メニューバーのアプリは launchd の短い PATH で起動するので、claude のある場所を PATH に足して cam を呼ぶ（issue #32）
+    if ! command -v claude >/dev/null 2>&1; then
+        printf '%-10s 走らせなかった: claude が見つからない（PATH: %s）\n' "$name" "$PATH"
+        return 1
+    fi
 
     # ここから下は || の中から呼ばれるので set -e が効かない。時刻を残せないときと、
     # 一時フォルダを作れないときは走らせない（10分の決まりが働かず、呼んだ人のフォルダで走るため）
@@ -1016,8 +1062,8 @@ refresh_one() {
     return 1
 }
 
-# ---- cam auto での更新（issue #29） ----
-# cam auto が更新するコマンドの名前を1行ずつ出す。入力は collect_usage の行。
+# ---- cam auto と cam usage --json --refresh での更新（issue #29、#32） ----
+# cam auto と cam usage --json --refresh が更新するコマンドの名前を1行ずつ出す。入力は collect_usage の行。
 # 対象は、わけが expired（トークンの期限切れ）で、choose_of が値を使えないコマンド。
 # 値を使えないのは、使用率が取れず控えも無いときと、控えが STALE_SECONDS より古いとき。
 # 5時間以内の控えがあるコマンドは choose_of が控えの値で選ぶので、更新しても選ぶ結果は変わらない。
@@ -1100,6 +1146,7 @@ cam: Claude Code をアカウントごとのコマンドで起動する
   cam auto [引数]           7日枠の保護枠を残せるコマンドから選んで起動する
                             （通常候補が無ければ、期限切れのコマンドを cam refresh で更新してから選ぶ）
   cam usage [--json]        各コマンドの使用率と、cam auto が選ぶコマンド
+                            （--json --refresh はメニューバー用。期限切れで値の分からないコマンドを更新して出す）
   cam refresh [名前...]     期限切れのトークンを Claude Code 本体に更新させる
                             （名前を省くと、期限切れか期限5分以内のコマンドを全部）
   cam sync <名前>           共有リンクと MCP を同期（起動時に自動で行う）
