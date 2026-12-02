@@ -4,6 +4,9 @@
 # 公式の CLAUDE_CONFIG_DIR を使う。ログイン（Keychain）だけ別で、
 # ~/.claude の中身はアカウントごとの値を除いて全部リンクで共有し、
 # ユーザー MCP（~/.claude.json の mcpServers）と信頼済みフォルダは起動のたびに同期する。
+# .claude.json の /config の項目（許可リスト）、ローカル MCP、githubRepoPaths、外部 include の承認と、
+# settings.json の model（/model で既定を選んだとき）も、起動のたびに全プロファイルと ~/.claude.json でそろえる（issue #45）。
+# MCP サーバーの OAuth のログイン（Keychain の mcpOAuth）はアカウントのログインと同じ項目にあるので、触らない。
 # 共有リストは Nael-Nathanael/ccd（MIT）を参考にした。
 set -euo pipefail
 
@@ -14,7 +17,52 @@ PROFILES="$CAM_HOME/profiles"
 # 前の同期で大元から配った MCP の名前。プロファイルにだけある MCP が「新しく足されたもの」か
 # 「大元から消されたもの」かを、この台帳で見分ける
 MCP_LEDGER="$CAM_HOME/mcp-distributed.json"
+# 前の同期で全部にそろえた共通の値（/config の項目とローカル MCP）と、そろえたファイル（issue #45）。
+# どのファイルで値が変わったかを、この控えと比べて見分ける
+SHARE_LEDGER="$CAM_HOME/shared-config.json"
+# cam が settings.json の model に書いた既定のモデル（issue #45）。本人が選んだモデルと見分けるために控える
+MODEL_PIN="$CAM_HOME/model-pin"
 BIN="$CAM_HOME/bin"
+
+# .claude.json の /config の項目のうち、全プロファイルと ~/.claude.json で共通にするもの（許可リスト。issue #45）。
+# Claude Code 2.1.334 のバイナリにある、グローバル設定のキーの一覧（sci）
+# から、利用の記録（tipsHistory、hasUsedBackslashReturn、remoteDialogSeen、lspRecommendationIgnoredCount、
+# hasCompletedClaudeInChromeOnboarding、shiftEnterKeyBindingInstalled）、入れ方の記録（installMethod、autoUpdatesProtectedForNative）、
+# 認証にかかわるもの（apiKeyHelper、env）を除いたもの。ここに無いキーは写さない。
+SHARED_CONFIG_KEYS='["autoUpdates","theme","verbose","preferredNotifChannel","editorMode","autoCompactEnabled","autoScrollEnabled",
+"showTurnDuration","externalEditorContext","showMessageTimestamps","diffTool","todoFeatureEnabled","showExpandedTodos",
+"briefTranscript","diffSidebarOpen","messageIdleNotifThresholdMs","autoConnectIde","autoInstallIdeExtension",
+"fileCheckpointingEnabled","terminalProgressBarEnabled","showStatusInTerminalTab","taskCompleteNotifEnabled",
+"inputNeededNotifEnabled","agentPushNotifEnabled","respectGitignore","claudeInChromeDefaultEnabled",
+"lspRecommendationDisabled","lspRecommendationNeverPlugins","copyFullResponse","copyOnSelect","leftArrowOpensAgents",
+"defaultToAgentsView","prStatusFooterEnabled","remoteControlAtStartup","autoUploadSessions",
+"autoAddRemoteControlDaemonWorker","workflowSizeGuideline"]'
+
+# 共通の値 $c（SYNC_PLAN が求める）を .claude.json に当てる jq の関数。変える必要のある所だけを書き換える。
+#   top: /config の項目。null は「既定（ファイルに無い）」なので消す
+#   lm:  projects[パス].mcpServers。null は消す。中身は順序によらず比べる
+#   ext: hasClaudeMdExternalIncludesApproved を true にするフォルダ
+#   gh:  githubRepoPaths のリポジトリごとのパスの並び。null は消す。違うリポジトリの分だけ置き換える
+SHARE_DEFS='
+def norm_m: if type == "object" and length > 0 then . else null end;
+def lmcur($p): ((.projects // {}) | if type == "object" then .[$p] else null end)
+    | if type == "object" then (.mcpServers | norm_m) else null end;
+def apply_share($c):
+    reduce ($c.top | to_entries[]) as $e (.;
+        if $e.value == null then (if type == "object" and has($e.key) then del(.[$e.key]) else . end)
+        elif .[$e.key] == $e.value then . else .[$e.key] = $e.value end)
+    | reduce ($c.lm | to_entries[]) as $e (.;
+        if lmcur($e.key) == $e.value then .
+        elif $e.value == null then del(.projects[$e.key].mcpServers)
+        else .projects[$e.key].mcpServers = $e.value end)
+    | reduce $c.ext[] as $p (.;
+        if ((.projects // {}) | if type == "object" then .[$p] else null end
+            | if type == "object" then .hasClaudeMdExternalIncludesApproved else null end) == true then .
+        else .projects[$p].hasClaudeMdExternalIncludesApproved = true end)
+    | reduce ($c.gh | to_entries[]) as $e (.;
+        if ((.githubRepoPaths // {}) | if type == "object" then .[$e.key] else null end) == $e.value then .
+        elif $e.value == null then del(.githubRepoPaths[$e.key])
+        else .githubRepoPaths[$e.key] = $e.value end);'
 
 # ~/.claude の中身は、下の PER_ACCOUNT に当たるもの以外を全部リンクで共有する。
 # sessions も共有するので、どのアカウントのセッションからも ListAgents と SendMessage で互いが見える。
@@ -167,7 +215,9 @@ sync_all_claude_json() {
         sleep 0.1
     done
     # 書き込みは if の条件の外で行う（条件の中では set -e が効かず、書き損じた一時ファイルで置き換えうる）
-    if plan=$(sync_plan "$got"); then
+    local fresh=0
+    [[ -f "$self/.claude.json" ]] || fresh=1
+    if plan=$(sync_plan "$got" "$got" "$fresh"); then
         apply_sync_plan "$self" "$got" "$plan"
     else
         # 読めないファイルがあるときは、前の版と同じく1つずつ読んで同期する
@@ -209,20 +259,117 @@ SYNC_PLAN='
    else {} end) as $add
 | ([$all[].v | [.projects // {} | to_entries[] | select(.value.hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t
 | ($m | tojson) as $mj
+| (if $share == 1 then share_plan($all) else null end) as $sh
+| (if $share == 1 then model_plan else null end) as $mo
 | ($add | tojson),
   (if $m == null then "" else ($m | keys | tojson) end),
   $mj,
   ($t | tojson),
-  ($ps[] | select(.v as $c
-      | if $c == null then ($m != null or ($t | length) > 0)
+  # 共通の値は大きい（githubRepoPaths など）ので、書くファイルがあるときだけ出す（bash で読むのが遅いため）
+  (if $sh == null or (($sh.need | length) == 0 and $fresh != 1) then "null" elif $sh.conflict then "mtimes" else ($sh.c | tojson) end),
+  # 控えは、前と同じなら出さない（大きいので bash で読むのが遅い）
+  (if $sh == null or $sh.ledger == ($ledger | rtrimstr("\n")) then "" else $sh.ledger end),
+  ($mo | tojson),
+  ($ps[] | select(.f as $f | .v as $c
+      | if $c == null then ($m != null or ($t | length) > 0 or ($sh != null and ($sh.need | index($f)) != null))
         elif ($c | type) != "object" then error("not an object")
         else (($m != null and (($c | has("mcpServers") | not) or ($c.mcpServers | tojson) != $mj))
-              or any($t[]; $c.projects[.].hasTrustDialogAccepted != true))
-        end) | .f)'
+              or any($t[]; $c.projects[.].hasTrustDialogAccepted != true)
+              or ($sh != null and ($sh.need | index($f)) != null))
+        end) | .f),
+  ($ms[] | select(.f as $f | $sh != null and (.v | type) == "object" and ($sh.need | index($f)) != null) | .f)'
 
-# SYNC_PLAN を走らせる。$1 が 1 なら取り込む MCP も求める（大元が無いときは求めない）。読めないファイルがあれば失敗する
+# 共通の値を決める（issue #45）。$all は全部の .claude.json（大元が先頭）。$mts は各ファイルの変更時刻（同じ順、改行区切り）。
+# 控え（SHARE_LEDGER）にある前の同期の値と比べて、控えにあるファイルのうち値が変わったものを「変えたもの」とみなし、
+# 変えたファイルが2つ以上なら、変更時刻が新しいほうの値を使う。どれも変わっていなければ前の値のまま。
+# 控えに無いファイル（新しく加わったプロファイル）の値は、変えたものとみなさない。控えが無い初回は、全部のファイルを
+# 「前の値は無い（既定）」と比べるので、どこかにある値が全部に入る。
+# githubRepoPaths と外部 include の承認は、どこかにあれば全部に足す（消すのは写さない）。
+SHARE_PLAN='
+def topof: . as $v | reduce $keys[] as $k ({}; if ($v | has($k)) and $v[$k] != null then .[$k] = $v[$k] else . end);
+def lmof: (.projects // {}) | if type == "object"
+    then [to_entries[] | select(.value | type == "object") | {key, value: (.value.mcpServers | norm_m)} | select(.value != null)] | from_entries
+    else {} end;
+def share_plan($all):
+    ($mts | split("\n") | map(tonumber? // 0)) as $mt
+    | [$all | to_entries[] | select(.value.v | type == "object")
+       | {f: .value.f, m: ($mt[.key] // 0), v: .value.v}
+       | . + {top: (.v | topof), lm: (.v | lmof),
+              ext: ([.v.projects // {} | objects | to_entries[]
+                     | select(.value | objects | .hasClaudeMdExternalIncludesApproved == true) | {key: .key, value: true}] | from_entries),
+              gh: (.v.githubRepoPaths | if type == "object" then . else {} end)}
+       | del(.v)] as $objs
+    | ($ledger | try fromjson catch null | if type == "object" then . else null end) as $l
+    | (if $l == null then ($objs | map(.f)) else ($l.files | if type == "array" then map(strings) else [] end) end) as $known
+    | ($l.top | if type == "object" then . else {} end) as $lt
+    | ($l.lm | if type == "object" then . else {} end) as $ll
+    | ($l.gh | if type == "object" then . else {} end) as $lg
+    # 控えにあるファイルを、変更時刻の新しい順に並べる。値を変えたファイルのうち、いちばん新しいものの値を使う
+    | ($known | map({key: ., value: true}) | from_entries) as $kn
+    | ([$objs[] | select($kn[.f] == true)] | sort_by(-.m)) as $ko
+    | def pick(sel; $base):
+          [first($ko[] | sel | select(. != $base))] | if length > 0 then .[0] else $base end;
+    # ふだんは何も変わっていないので、ファイルごとにまとめて比べ、違うときだけ項目ごとに決める
+      (if all($ko[]; .top == $lt) then $lt
+       else reduce $keys[] as $k ({}; .[$k] = pick(.top[$k]; $lt[$k])) | with_entries(select(.value != null)) end) as $top
+    | (if all($ko[]; .lm == $ll) then $ll
+       else ([($ll | keys[]), ($objs[].lm | keys[])] | unique) as $lmkeys
+            | reduce $lmkeys[] as $p ({}; .[$p] = pick(.lm[$p]; $ll[$p])) | with_entries(select(.value != null)) end) as $lm
+    | (reduce $objs[].ext as $e ({}; . + $e)) as $exto
+    | ($exto | keys) as $ext
+    # githubRepoPaths は、Claude Code が起動したパスを先頭へ移し、無くなったパスを消す。そのためリポジトリごとに
+    # ほかの項目と同じく「変えたファイルの値」を写す。控えが無い初回だけは、全ファイルの和にする（並びは大元が先）
+    | (if $l == null then
+         reduce $objs[] as $o ({};
+             reduce ($o.gh | to_entries[] | select(.value | type == "array")) as $e (.;
+                 (.[$e.key] // []) as $a | .[$e.key] = $a + ([$e.value[] | strings] - $a)))
+       elif all($ko[]; .gh == $lg) then $lg
+       else ([($lg | keys[]), ($objs[].gh | keys[])] | unique) as $ghkeys
+            | reduce $ghkeys[] as $r ({}; .[$r] = pick(.gh[$r]; $lg[$r])) | with_entries(select(.value != null)) end) as $gh
+    # 書き換えが要るファイル。当てた結果を丸ごと比べると遅いので、取り出した値で比べる（apply_share と同じ判定）。
+    # top・lm は null（既定）の項目を持たないので、オブジェクトどうしで比べられる。ext と gh は全ファイルの和なので、
+    # 数が同じなら足りないものは無い
+    | ([$all[] | select(.v == null) | .f]
+       + [$objs[] | select(.top != $top or .lm != $lm or (.ext | length) != ($exto | length)
+             or .gh != $gh)
+         | .f]) as $need
+    # 当てるときは、消す項目（null）も要るので、全部の項目を持たせる
+    | (reduce $keys[] as $k ({}; .[$k] = $top[$k])) as $topc
+    | (reduce ([($ll | keys[]), ($objs[].lm | keys[])] | unique)[] as $p ({}; .[$p] = $lm[$p])) as $lmc
+    | (reduce ([($lg | keys[]), ($objs[].gh | keys[])] | unique)[] as $r ({}; .[$r] = $gh[$r])) as $ghc
+    # 2つ以上のファイルで同じ項目が別々の値に変わっていて、変更時刻をまだ渡されていなければ、渡し直してもらう
+    | (($mts == "") and (
+        any($keys[]; . as $k | [$ko[] | .top[$k] | select(. != $lt[$k])] | unique | length > 1)
+        or any($lmc | keys[]; . as $p | [$ko[] | .lm[$p] | select(. != $ll[$p])] | unique | length > 1)
+        or ($l != null and any($ghc | keys[]; . as $r | [$ko[] | .gh[$r] | select(. != $lg[$r])] | unique | length > 1)))) as $conflict
+    | {c: {top: $topc, lm: $lmc, ext: $ext, gh: $ghc}, need: $need, conflict: $conflict,
+       ledger: ({files: ($objs | map(.f)), top: $top, lm: $lm, gh: $gh} | tojson)};
+# settings.json の model（issue #45）。/model で既定を選ぶと model が消え、アカウントごとの /model の保存が効いてしまう。
+# model が無ければ、Claude Code の既定のモデル（公開カタログの控えの global_default）を書き、書いた値を MODEL_PIN に控える。
+# model が控えと同じなら cam が書いたものなので、既定が変わったら追う。控えと違えば本人が選んだものなので、控えを消して触らない。
+# 既定のモデルが分からないとき、settings.json が読めないときは何もしない。
+# カタログの控えは大きい（約300KB）ので、要るときだけ読む
+def global_default: try first($catalog | fromjson | .document.surfaces.cc.model_selector_state[]
+    | select(.id == "cc" and .selection_source == "global_default") | .model | strings | select(. != "")) catch null;
+def model_plan:
+    ($settings | try fromjson catch null) as $s
+    | ($pin | rtrimstr("\n")) as $p
+    | if ($s | type) != "object" then null
+      elif ($s.model | type) == "string" and $s.model != "" then
+          if $p != "" and $s.model == $p then
+              (global_default) as $g | if $g != null and $g != $p then {set: $g, from: $p} else null end
+          elif $p != "" then {unpin: true}
+          else null end
+      elif $s.model == null then
+          (global_default) as $g | if $g != null then {set: $g, from: ""} else null end
+      else null end;'
+
+# SYNC_PLAN を走らせる。$1 が 1 なら取り込む MCP も求める（大元が無いときは求めない）。
+# $2 が 1 なら共通の値（/config の項目、ローカル MCP など）と settings.json の model も求める（ロックを取れたときだけ）。
+# $3 が 1 なら、起動するプロファイルの .claude.json がまだ無い（初めての起動）ので、書くファイルが無くても共通の値を出す。
+# 読めない .claude.json があれば失敗する。settings.json・カタログの控え・控えのファイルは文字列で渡し、読めなければ無いものとして扱う
 sync_plan() {
-    local adopt="$1" ledger='[]' f
+    local adopt="$1" share="${2:-0}" fresh="${3:-0}" ledger='[]' f mts="" cat=/dev/null sl=/dev/null st=/dev/null pin=/dev/null
     local -a files=()
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
         [[ -f "$f" ]] && files+=("$f")
@@ -232,25 +379,47 @@ sync_plan() {
     if [[ $adopt == 1 ]]; then
         ledger=$(jq -c 'if type == "array" then . else [] end' "$MCP_LEDGER" 2>/dev/null) || ledger='[]'
     fi
-    jq -n -r --arg master "$MASTER_JSON" --argjson adopt "$adopt" --argjson l "$ledger" --argjson n "${#files[@]}" "$SYNC_PLAN" "${files[@]}" </dev/null 2>/dev/null
+    if [[ $share == 1 ]]; then
+        # 公開カタログの控えは、いちばん新しいものを読む（published-floor.json は別の控えなので読まない）
+        for f in "$MASTER/cache/model-catalog"/published-*.json; do
+            [[ -f "$f" && -r "$f" && "${f##*/}" != published-floor.json ]] || continue
+            [[ "$cat" == /dev/null || "$f" -nt "$cat" ]] && cat="$f"
+        done
+        # 読めないファイルは /dev/null（空の文字列）にする。子プロセスを増やさないよう、サブシェルを使わない
+        [[ -f "$SHARE_LEDGER" && -r "$SHARE_LEDGER" ]] && sl="$SHARE_LEDGER"
+        [[ -f "$MASTER/settings.json" && -r "$MASTER/settings.json" ]] && st="$MASTER/settings.json"
+        [[ -f "$MODEL_PIN" && -r "$MODEL_PIN" ]] && pin="$MODEL_PIN"
+    fi
+    # 変更時刻は、2つ以上のファイルで同じ項目が別々に変わったとき（計画の5行目が mtimes）だけ取る。stat を起動しないため
+    local out i
+    for i in 1 2; do
+        out=$(jq -n -r --arg master "$MASTER_JSON" --argjson adopt "$adopt" --argjson l "$ledger" --argjson n "${#files[@]}" \
+            --argjson share "$share" --argjson fresh "$fresh" --argjson keys "$SHARED_CONFIG_KEYS" --arg mts "$mts" \
+            --rawfile ledger "$sl" --rawfile settings "$st" --rawfile catalog "$cat" --rawfile pin "$pin" \
+            "$SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" "${files[@]}" </dev/null 2>/dev/null) || return 1
+        [[ $'\n'"$out"$'\n' == *$'\n'mtimes$'\n'* && -z "$mts" ]] || break
+        # 変更時刻（秒、小数あり）
+        mts=$(stat -f '%Fm' "${files[@]}" 2>/dev/null) || return 1
+    done
+    printf '%s\n' "$out"
 }
 
 # sync_plan の結果どおりに書く。何も変わっていなければ、どのファイルも書かない。
 # 書き換えが要るファイルは、書く直前に読み直して作る（sync_claude_json）。
 apply_sync_plan() {
-    local self="$1" got="$2" plan="$3" add keys mcp trusted pj cur_keys n=0
+    local self="$1" got="$2" plan="$3" add keys mcp trusted c sl model pj cur_keys n=0
     local -a need=()
-    { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; } <<<"$plan"
+    { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; IFS= read -r c; IFS= read -r sl; IFS= read -r model; } <<<"$plan"
     if [[ $got == 1 && -f "$MASTER_JSON" ]]; then
         if [[ "$add" != '{}' ]]; then
             if adopt_write_master "$add"; then
                 # 取り込んだ後の大元を読み直してから、配るものを決める
-                if ! plan=$(sync_plan 0); then
+                if ! plan=$(sync_plan 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)"); then
                     write_ledger_from_master
                     sync_each_claude_json "$self"
                     return 0
                 fi
-                { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; } <<<"$plan"
+                { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; IFS= read -r c; IFS= read -r sl; IFS= read -r model; } <<<"$plan"
             else
                 keys=""
             fi
@@ -262,21 +431,80 @@ apply_sync_plan() {
             [[ "$cur_keys" == "$keys" ]] || write_ledger "$keys"
         fi
     fi
+    # 共通の値はロックを取れたときだけ書く（sync_plan も、取れたときだけ求める）
+    [[ $got == 1 && -n "$c" ]] || c=null
     while IFS= read -r pj; do
         n=$((n + 1))
-        [[ $n -gt 4 && -n "$pj" ]] && need+=("$pj")
+        [[ $n -gt 7 && -n "$pj" ]] && need+=("$pj")
     done <<<"$plan"
     # 起動するプロファイルを先に書く。まだ .claude.json が無くても作る（初めての起動）
     if [[ ! -f "$self/.claude.json" ]]; then
-        sync_claude_json "$self" "$mcp" "$trusted"
+        sync_claude_json "$self" "$mcp" "$trusted" "$c"
     fi
     for pj in ${need[@]+"${need[@]}"}; do
-        [[ "${pj%/*}" == "$self" ]] && sync_claude_json "$self" "$mcp" "$trusted"
+        [[ "${pj%/*}" == "$self" ]] && sync_claude_json "$self" "$mcp" "$trusted" "$c"
     done
     for pj in ${need[@]+"${need[@]}"}; do
-        [[ "${pj%/*}" != "$self" ]] && sync_claude_json "${pj%/*}" "$mcp" "$trusted"
+        [[ "${pj%/*}" != "$self" && "$pj" != "$MASTER_JSON" ]] && sync_claude_json "${pj%/*}" "$mcp" "$trusted" "$c"
     done
+    # 大元（~/.claude.json）には共通の値だけを書く。MCP と信頼済みフォルダは今までどおり書かない
+    for pj in ${need[@]+"${need[@]}"}; do
+        [[ "$pj" == "$MASTER_JSON" && "$c" != null ]] && sync_claude_json "$HOME" null '[]' "$c"
+    done
+    # 控えは、書くファイルが無いときも、前と違えば書く（初回に全部がそろっていたときなど）。同じなら計画に出てこない
+    [[ $got == 1 && -n "$sl" ]] && write_share_ledger "$sl"
+    [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
     return 0
+}
+
+# 共通の値の控えを書く
+write_share_ledger() {
+    local tmp
+    # 前と同じかは SHARE_PLAN が比べている（同じなら呼ばれない）
+    tmp=$(mktemp "$CAM_HOME/.shared-config.XXXXXX") || return 0
+    printf '%s\n' "$1" >"$tmp" && mv "$tmp" "$SHARE_LEDGER" || rm -f "$tmp"
+}
+
+# リンクをたどった先の実体のパスを出す（settings.json は dotfiles などへのリンクのことがある。リンクは実体に置き換えない）
+real_path() {
+    local f="$1" t i
+    for ((i = 0; i < 20; i++)); do
+        [[ -L "$f" ]] || { printf '%s' "$f"; return 0; }
+        t=$(readlink "$f") || return 1
+        [[ "$t" == /* ]] || t="${f%/*}/$t"
+        f="$t"
+    done
+    return 1
+}
+
+# model_plan の結果どおりに settings.json の model と MODEL_PIN を書く（issue #45）。
+# 書く直前に settings.json を読み直し、model がまだ計画のときのまま（無い、または cam が書いた値）のときだけ書く。
+# 一時ファイルに書いてから、リンクの指す実体を置き換える。権限は元のファイルにそろえる
+apply_model_plan() {
+    local plan="$1" set from f mode tmp
+    if [[ "$(jq -r '.unpin // false' <<<"$plan")" == true ]]; then
+        rm -f "$MODEL_PIN"
+        return 0
+    fi
+    { IFS= read -r set; IFS= read -r from; } < <(jq -r '.set // "", .from // ""' <<<"$plan")
+    [[ -n "$set" ]] || return 0
+    f=$(real_path "$MASTER/settings.json") || return 0
+    [[ -f "$f" ]] || return 0
+    mode=$(stat -f '%Lp' "$f" 2>/dev/null) || mode=600
+    tmp=$(mktemp "${f%/*}/.settings.json.cam.XXXXXX") || return 0
+    if jq --arg g "$set" --arg from "$from" \
+        'if type == "object" and ((($from == "") and (.model == null)) or ($from != "" and .model == $from)) then .model = $g else empty end' \
+        "$f" >"$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+        chmod "$mode" "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; return 0; }
+        printf '%s\n' "$set" >"$MODEL_PIN.tmp" && mv "$MODEL_PIN.tmp" "$MODEL_PIN"
+        if [[ -n "$from" ]]; then
+            echo "cam: Claude Code の既定のモデルが変わったので、settings.json の model を $from から $set にしました" >&2
+        else
+            echo "cam: settings.json の model が無いので、Claude Code の既定のモデル $set を書きました（/model の既定を全アカウントで共通にするため）" >&2
+        fi
+    else
+        rm -f "$tmp"
+    fi
 }
 
 # 取り込む MCP（JSON のオブジェクト）を大元の mcpServers に足す。jq が失敗したら 1 を返す。
@@ -341,8 +569,9 @@ trusted_dirs() {
 # プロファイルの .claude.json に、~/.claude.json の mcpServers と、
 # どれかのアカウントで信頼したフォルダを写す。変わるときだけ書き換える。
 # 配る MCP と信頼済みフォルダを $2・$3 で渡されたときは、それを使う（sync_plan で求めたもの）。
+# $4 に共通の値（SHARE_PLAN の c）を渡されたときは、それも当てる（issue #45）。$2 を null、$3 を [] にすると共通の値だけを当てる。
 sync_claude_json() {
-    local dir="$1" pj="$1/.claude.json" mcp trusted cur new tmp
+    local dir="$1" pj="$1/.claude.json" mcp trusted cur new tmp share="${4:-null}"
     if [[ $# -ge 3 ]]; then
         mcp="$2" trusted="$3"
     elif [[ -f "$MASTER_JSON" ]]; then
@@ -357,9 +586,10 @@ sync_claude_json() {
     else
         cur='{}'
     fi
-    new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" '
+    new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" "$SHARE_DEFS"'
         (if $m == null then . else .mcpServers = $m end)
-        | reduce $t[] as $p (.; .projects[$p].hasTrustDialogAccepted = true)' <<<"$cur")
+        | reduce $t[] as $p (.; .projects[$p].hasTrustDialogAccepted = true)
+        | if $c == null then . else apply_share($c) end' <<<"$cur")
     [[ "$new" == "$cur" && -f "$pj" ]] && return 0
     tmp=$(mktemp "$dir/.claude.json.cam.XXXXXX")
     jq . <<<"$new" >"$tmp"
