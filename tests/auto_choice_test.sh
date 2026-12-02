@@ -164,7 +164,7 @@ ARGS="--model=claude-opus-5-5" expect_auto "--model=<Fable 以外> でも Fable 
 ARGS="--model claude-fable-5-2" expect_auto "--model で Fable を指定したら Fable の週枠を見る" $T2332 "cto --model claude-fable-5-2 exit=0" \
     "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
     "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
-ARGS="--model default" expect_auto "--model の別名は Fable かもしれないので Fable の週枠を見る" $T2332 "cto --model default exit=0" \
+ARGS="--model default" expect_auto "--model default で /model の保存の控えが無ければ Fable の週枠を見る" $T2332 "cto --model default exit=0" \
     "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
     "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
 ARGS="-p --model" expect_auto "--model の値が無ければ Fable の週枠を見る" $T2332 "cto -p --model exit=0" \

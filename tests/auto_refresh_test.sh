@@ -140,7 +140,8 @@ key bb $((NOW - 60)); api bb 10.0
 run_auto
 check "normal: 更新しない" "$(calls)" "0"
 check "normal: aa を選ぶ" "$(launched)" "launched aa -p x"
-check "normal: stderr に何も出さない" "$(wc -c <"$tmp/err" | tr -d ' ')" "0"
+# stderr に出すのは、起動するモデルの1行だけ（issue #43）
+check "normal: stderr にはモデルの1行だけ出す" "$(grep -vc '^cam: モデル: ' "$tmp/err") $(grep -c '^cam: モデル: ' "$tmp/err")" "0 1"
 
 # 5. 期限切れでも5時間以内の控えがあれば、値は分かっているので更新しない。
 #    控えの bb も 5h 95% にして、選ぶ結果が fallback になる（更新の経路に入る）形にする

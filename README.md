@@ -85,11 +85,11 @@ cam remove ceo         # コマンドとプロファイルを消す
 
 `cam auto` は各コマンドの使用率を調べ、7日枠（Weekly）を使い切るコマンドを出さないように選んで起動します。引数はそのまま `claude` に渡します。5時間枠はすぐ戻りますが、7日枠を使い切ったコマンドは長いあいだ使えません。そのため、7日枠に一定の残り（保護枠）を残せるコマンドを優先します。
 
-7日枠には、全モデルの週枠とは別に Fable の週枠があります（#41）。既定のモデルは Fable なので、Fable の週枠が100%のコマンドで起動すると、最初のメッセージで「You've hit your Fable limit」と出て止まります。そのため `cam auto` は Fable の週枠も7日枠として扱います。
+7日枠には、全モデルの週枠とは別に Fable の週枠があります（#41）。Fable で動くセッションは、Fable の週枠が100%のコマンドで起動すると、最初のメッセージで「You've hit your Fable limit」と出て止まります。そのため `cam auto` は、起動するモデルが Fable のコマンドでは Fable の週枠も7日枠として扱います。Fable 以外のモデルで起動するコマンドでは、Fable の週枠を見ません（#43）。決め方は「起動するモデルの決め方」に書きました。
 
-使用率は全コマンドぶんを同時に調べます。表示はせず、選んだコマンドをそのまま起動します。保護枠を使うとき、使えるコマンドが無いとき、使用率を判定できないときだけ、そのことを表示します。
+使用率は全コマンドぶんを同時に調べます。選んだコマンドを起動する前に、起動するモデルとその出所を「cam: モデル: claude-opus-5-5（/model の保存）。Fable の週枠は見ない」のように1行だけ表示します。保護枠を使うとき、使えるコマンドが無いとき、使用率を判定できないときは、そのことも表示します。
 
-選び方は次のとおりです。H は5時間枠の残り、W は7日枠の残りで、どちらも `1 − 使用率` です。W は、全モデルの週枠の残りと Fable の週枠の残りのうち少ないほうです。保護枠の計算に使うリセット時刻も、少ないほうの枠のものを使います。
+選び方は次のとおりです。H は5時間枠の残り、W は7日枠の残りで、どちらも `1 − 使用率` です。W は、全モデルの週枠の残りです。Fable の週枠を見るコマンドでは、全モデルの週枠の残りと Fable の週枠の残りのうち少ないほうです。保護枠の計算に使うリセット時刻も、少ないほうの枠のものを使います。
 
 1. 保護枠 R を `0.15 × min(1, 7日枠のリセットまでの時間 / 24時間)` で決めます。リセットまで24時間以上あれば15%を残し、リセットが近づくほど小さくします。7日枠のリセット時刻が分からないときは15%にします
 2. 次の作業で使う量を ΔH・ΔW として、`H ≥ ΔH` かつ `W − ΔW ≥ R` のコマンドを通常候補にします。通常候補の中から、`3 × ΔW / (W − R) + ΔH / H` がいちばん小さいコマンドを選びます。7日枠の余裕が少ないコマンドほど値が大きくなります
@@ -102,7 +102,29 @@ cam remove ceo         # コマンドとプロファイルを消す
 - 使用率が取れず控えも無いコマンドは候補から外します。使えるコマンドが無く、使用率の分からないコマンドが1つでもあるときは、使用率の分からないコマンドから選んで起動し、各コマンドが取れなかった理由を表示します。上限と分かっているコマンドは選びません。5時間より前の控えがあり、その5時間枠のリセット時刻を過ぎていて、7日枠が100%でないコマンドを先に選びます。その中では `--default` のコマンド、無ければ `cam list` の順で先のコマンドを選びます
 - スコアが同じときは、`cam list` の順で先のコマンドを選びます
 - Fable の週枠が分からないコマンド（Fable の週枠の無いプラン、前の版の cam が書いた控え）は、5時間枠と全モデルの週枠だけで比べます
-- `cam auto --model <モデル>`（`--model=<モデル>` も同じ）で、モデル名に sonnet・haiku・opus のどれかが入り fable が入らないときは、Fable の週枠を見ません。それ以外のモデル名と別名（`default` など）は Fable かもしれないので、Fable の週枠を見ます。`settings.json` の `model` と `ANTHROPIC_MODEL` は見ません。`cam usage` の「cam auto:」の行と `cam usage --json` の `best` は、`--model` を付けないときの選び方です
+- `cam usage` の「cam auto:」の行と `cam usage --json` の `best` は、今のフォルダで引数を付けずに `cam auto` を打ったときの選び方です
+
+### 起動するモデルの決め方
+
+`cam auto` は、claude を起動する前に、Claude Code が使うモデルをコマンドごとに決めます。決まりは Claude Code 2.1.334 のバイナリと公式の文書（[model-config](https://code.claude.com/docs/en/model-config)、[settings](https://code.claude.com/docs/en/settings)）で確かめました。先に当たったものを使います。
+
+1. 引数の `--model`。`default` のときは 5 から見ます
+2. `--resume <ID>` で、`--model` も `ANTHROPIC_MODEL`・`ANTHROPIC_DEFAULT_*_MODEL` も無いときは、その会話の最後の応答のモデルです。Claude Code は再開した会話のモデルに戻します。`cam re` もこの形で起動します
+3. 環境変数 `ANTHROPIC_MODEL`
+4. settings の `model`。managed、組織の設定、今のフォルダの `.claude/settings.local.json`、`.claude/settings.json`、ユーザーの `settings.json` の順に見ます。settings の `env.ANTHROPIC_MODEL` は `model` より先です
+5. `/model` の保存。`/model` は選んだモデルを `settings.json` の `model` に書き、アカウントの側にも保存します（文書は Enterprise の場合として書いています。手元の5アカウントでは、どれもアカウントの側の控えがありました）。既定（Opus 5.5 (default)）を選ぶと `settings.json` の `model` は消え、アカウントの側だけに残ります。cam は手元の控え `cache/model-catalog/<組織の UUID>-<アカウントの UUID の sha256 の先頭12字>-cc.json` の `.catalog.state` から、`selection_source` が `user_setting` のときの `model` を読みます。控えは Claude Code が起動したときに更新されるので、別の機械で `/model` を変えた直後は古いことがあります
+6. 環境変数 `ANTHROPIC_DEFAULT_MODEL`、無ければ Claude Code の既定です。文書に「No Fable model is the account-type default on any plan or provider」とあるので、既定は Fable として扱いません
+
+決まったモデルの名前に fable が入るときと、知らない名前（`best` など）のときは、Fable の週枠を見ます。opus・sonnet・haiku・opusplan・default のときは見ません。`opus` などの別名は、`ANTHROPIC_DEFAULT_OPUS_MODEL` などがあればその値で判断します。
+
+次のときはモデルを決めず、前と同じように Fable の週枠も見ます。
+
+- `--agent`、`--settings`、`--setting-sources` を付けたとき。settings に `agent` があるとき
+- 再開する会話が決まらないとき（`-c`、ID の無い `--resume`、会話の記録が見つからない）
+- 組織の既定モデルがあるとき
+- `/model` の保存の控えが無いとき、読めないとき
+
+`cam usage` には「モデル: ceo・coo は claude-opus-5-5（/model の保存）、shared は claude-fable-5-2（/model の保存）。Fable の週枠を見るのは shared」のように1行出します。`cam usage --json` には、アカウントごとに `model`（決まらなければ null）、`model_source`（出所か、決まらないわけ）、`watches_fable`（Fable の週枠を見るか）を出します。
 
 使用率は、Claude Code が Keychain に保存したログインのトークンで `https://api.anthropic.com/api/oauth/usage` を呼んで取ります。この API は公開されていないので、仕様が変わると `cam auto` だけ動かなくなります。Fable の週枠は、応答の `limits` のうち `kind` が `weekly_scoped` で `scope.model.display_name` が `Fable` の行の `percent_precise`（無ければ `percent`）と `resets_at` から取ります（2026-12-02 に5アカウントの応答で確認）。`limits` が無いときや形が違うときは、Fable の週枠だけを「分からない」とし、5時間枠と全モデルの週枠はそのまま使います。トークンの期限が切れているコマンドは、一度そのコマンドを起動するか、`cam refresh <名前>` を実行すると Claude Code が更新します。期限切れのトークンでも API は 429 を返すことがあるので、Keychain の expiresAt で期限を確かめ、切れていれば API を呼ばずに「トークンの期限切れ」と出します。このときも控えがあれば控えの値を使い、期限切れの理由を一緒に出します。期限切れのコマンドも、起動すれば Claude Code がトークンを更新するので、5時間以内の控えなら `cam auto` の候補にします。Keychain には同じ項目名で acct の違う項目ができることがあるので、先に acct がログインユーザー名の項目を読み、トークンが無ければ acct を指定せずに読みます。
 
@@ -262,7 +284,7 @@ SessionStart の入力には権限の項目が無いので、hook は claude の
 
 ## メニューバー
 
-`menubar/` の CamBar は、`cam usage --json` の結果をメニューバーに出すアプリです。メニューバーには `cam auto` が選ぶコマンドとその5時間枠の使用率を出し、開くと各コマンドの5時間枠と週次の使用率、リセット時刻を出し、`cam auto` が選ぶコマンドには `*` を付けます。控えの値を出しているコマンドには、名前の下に「◯時◯分時点の値」と出し、前日以前の値なら日付も付けます。トークンの期限切れで控えの値を出しているときは、その行の下に理由を出します。5時間より前に取った控えは、5時間枠の欄を 0% ではなく「不明」と出し、週次の欄だけ値を出します。`cam auto` がその控えを使わないためです。使用率が出せないコマンドには、429・トークン切れなどの理由を出します。使えるコマンドが無いとき、メニューバーには、全部が上限なら「なし」、使用率の分からないコマンドがあって判定できないなら「不明」と出します。アカウントの切り替えはしません。Fable の週枠（`cam usage --json` の `seven_day_fable`）の欄はまだありません。`*` の付くコマンドは Fable の週枠も見て選んだものです。
+`menubar/` の CamBar は、`cam usage --json` の結果をメニューバーに出すアプリです。メニューバーには `cam auto` が選ぶコマンドとその5時間枠の使用率を出し、開くと各コマンドの5時間枠と週次の使用率、リセット時刻を出し、`cam auto` が選ぶコマンドには `*` を付けます。控えの値を出しているコマンドには、名前の下に「◯時◯分時点の値」と出し、前日以前の値なら日付も付けます。トークンの期限切れで控えの値を出しているときは、その行の下に理由を出します。5時間より前に取った控えは、5時間枠の欄を 0% ではなく「不明」と出し、週次の欄だけ値を出します。`cam auto` がその控えを使わないためです。使用率が出せないコマンドには、429・トークン切れなどの理由を出します。使えるコマンドが無いとき、メニューバーには、全部が上限なら「なし」、使用率の分からないコマンドがあって判定できないなら「不明」と出します。アカウントの切り替えはしません。Fable の週枠（`cam usage --json` の `seven_day_fable`）の欄はまだありません。`*` の付くコマンドは、起動するモデルが Fable のコマンドでは Fable の週枠も見て選んだものです。
 
 ```bash
 menubar/install.sh   # ビルドして ~/Applications/CamBar.app に置き、ログイン時に起動するようにする
@@ -303,6 +325,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - `cam refresh` の試験は `tests/refresh_test.sh` です。HOME を一時ディレクトリに替え、Keychain の代わりのファイルの expiresAt を延ばす偽の claude を PATH の先頭に置いて動かします
 - `cam auto` が期限切れのコマンドを更新してから選ぶ試験は `tests/auto_refresh_test.sh` です。`tests/refresh_test.sh` と同じ偽の claude に加え、API の応答をコマンドごとのファイル（`CAM_TEST_API` にディレクトリを渡す）で差し替えます
 - Fable の週枠の試験は `tests/fable_limit_test.sh` です。HOME を一時ディレクトリに替え、Keychain と API の応答を差し替えて、API の本文から選び方、表示、`--json`、控えまでを確かめます。選び方と `--model` の扱いは `tests/auto_choice_test.sh` にもあります
+- 起動するモデルの決め方の試験は `tests/model_resolve_test.sh` です。HOME と作業フォルダを一時ディレクトリに替え、settings.json、`.claude/settings.json`、`/model` の保存の控え、会話の記録、`ANTHROPIC_MODEL` を置いて、`cam auto` が起動するコマンドと表示を確かめます
 - `cam usage --json --refresh` の試験は `tests/usage_refresh_test.sh` です。`tests/auto_refresh_test.sh` と同じ差し替えに加え、API を呼んだ回数を `CAM_TEST_API_LOG` で数えます
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
