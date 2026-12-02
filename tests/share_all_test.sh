@@ -150,6 +150,26 @@ sync cto
 check_all "足した githubRepoPaths が全部に入る" '.githubRepoPaths["o/t"]' '["/w/t"]'
 check_all "足した外部 include の承認が全部に入る" '.projects["/w/ext"].hasClaudeMdExternalIncludesApproved' 'true'
 
+# 7b. Claude Code は githubRepoPaths で、起動したパスを先頭へ移し、無くなったパスを消す。その変更も全部に効き、
+#     次の同期では何も書かない（書き戻し合わない）
+edit "$P/cto/.claude.json" '.githubRepoPaths["o/r"] = ["/w/r2", "/w/r"]'
+sync ceo
+check_all "先頭へ移したパスの並びが全部に入る" '.githubRepoPaths["o/r"]' '["/w/r2","/w/r"]'
+before=$(stamps)
+sync coo
+if [[ "$(stamps)" == "$before" ]]; then ok "並びをそろえた後の sync は何も書かない"; else ng "並びをそろえた後の sync は何も書かない"; fi
+edit "$P/coo/.claude.json" '.githubRepoPaths["o/r"] = ["/w/r2"] | del(.githubRepoPaths["o/s"])'
+sync cto
+check_all "消したパスは全部から消える" '.githubRepoPaths["o/r"]' '["/w/r2"]'
+check_all "消したリポジトリは全部から消える" '.githubRepoPaths["o/s"] // "none"' '"none"'
+
+# 7c. 初めて起動するプロファイル（.claude.json がまだ無い）にも共通の値が入る
+"$CAM" add cmo --no-login >/dev/null 2>&1
+check "初めて起動するプロファイルに /config の項目が入る" '.preferredNotifChannel' "$P/cmo/.claude.json" '"terminal_bell"'
+check "初めて起動するプロファイルにローカル MCP が入る" '.projects["/w/new"].mcpServers | keys' "$P/cmo/.claude.json" '["ctx"]'
+rm -rf "$P/cmo" "$B/cmo"
+sync ceo
+
 # 8. 新しく加わったプロファイル（控えに無い）は、自分の値で全部を上書きしない
 mkdir -p "$P/cfo"
 printf '%s\n' '{"preferredNotifChannel":"notifications_disabled","oauthAccount":{"emailAddress":"cfo@example.com"}}' >"$P/cfo/.claude.json"

@@ -25,7 +25,7 @@ MODEL_PIN="$CAM_HOME/model-pin"
 BIN="$CAM_HOME/bin"
 
 # .claude.json の /config の項目のうち、全プロファイルと ~/.claude.json で共通にするもの（許可リスト。issue #45）。
-# Claude Code 2.1.334 のバイナリにある、ユーザーが変えられるグローバル設定のキーの一覧（sci。`claude config set -g` が受け付けるもの）
+# Claude Code 2.1.334 のバイナリにある、グローバル設定のキーの一覧（sci）
 # から、利用の記録（tipsHistory、hasUsedBackslashReturn、remoteDialogSeen、lspRecommendationIgnoredCount、
 # hasCompletedClaudeInChromeOnboarding、shiftEnterKeyBindingInstalled）、入れ方の記録（installMethod、autoUpdatesProtectedForNative）、
 # 認証にかかわるもの（apiKeyHelper、env）を除いたもの。ここに無いキーは写さない。
@@ -42,7 +42,7 @@ SHARED_CONFIG_KEYS='["autoUpdates","theme","verbose","preferredNotifChannel","ed
 #   top: /config の項目。null は「既定（ファイルに無い）」なので消す
 #   lm:  projects[パス].mcpServers。null は消す。中身は順序によらず比べる
 #   ext: hasClaudeMdExternalIncludesApproved を true にするフォルダ
-#   gh:  githubRepoPaths（全ファイルの和。並びは大元が先）。違うリポジトリの分だけ置き換える。ほかのリポジトリは消さない
+#   gh:  githubRepoPaths のリポジトリごとのパスの並び。null は消す。違うリポジトリの分だけ置き換える
 SHARE_DEFS='
 def norm_m: if type == "object" and length > 0 then . else null end;
 def lmcur($p): ((.projects // {}) | if type == "object" then .[$p] else null end)
@@ -61,6 +61,7 @@ def apply_share($c):
         else .projects[$p].hasClaudeMdExternalIncludesApproved = true end)
     | reduce ($c.gh | to_entries[]) as $e (.;
         if ((.githubRepoPaths // {}) | if type == "object" then .[$e.key] else null end) == $e.value then .
+        elif $e.value == null then del(.githubRepoPaths[$e.key])
         else .githubRepoPaths[$e.key] = $e.value end);'
 
 # ~/.claude の中身は、下の PER_ACCOUNT に当たるもの以外を全部リンクで共有する。
@@ -266,7 +267,8 @@ SYNC_PLAN='
   ($t | tojson),
   # 共通の値は大きい（githubRepoPaths など）ので、書くファイルがあるときだけ出す（bash で読むのが遅いため）
   (if $sh == null or (($sh.need | length) == 0 and $fresh != 1) then "null" elif $sh.conflict then "mtimes" else ($sh.c | tojson) end),
-  (if $sh == null then "" else $sh.ledger end),
+  # 控えは、前と同じなら出さない（大きいので bash で読むのが遅い）
+  (if $sh == null or $sh.ledger == ($ledger | rtrimstr("\n")) then "" else $sh.ledger end),
   ($mo | tojson),
   ($ps[] | select(.f as $f | .v as $c
       | if $c == null then ($m != null or ($t | length) > 0 or ($sh != null and ($sh.need | index($f)) != null))
@@ -295,12 +297,13 @@ def share_plan($all):
        | . + {top: (.v | topof), lm: (.v | lmof),
               ext: ([.v.projects // {} | objects | to_entries[]
                      | select(.value | objects | .hasClaudeMdExternalIncludesApproved == true) | {key: .key, value: true}] | from_entries),
-              gh: (.v.githubRepoPaths // {})}
+              gh: (.v.githubRepoPaths | if type == "object" then . else {} end)}
        | del(.v)] as $objs
     | ($ledger | try fromjson catch null | if type == "object" then . else null end) as $l
     | (if $l == null then ($objs | map(.f)) else ($l.files | if type == "array" then map(strings) else [] end) end) as $known
     | ($l.top | if type == "object" then . else {} end) as $lt
     | ($l.lm | if type == "object" then . else {} end) as $ll
+    | ($l.gh | if type == "object" then . else {} end) as $lg
     # 控えにあるファイルを、変更時刻の新しい順に並べる。値を変えたファイルのうち、いちばん新しいものの値を使う
     | ($known | map({key: ., value: true}) | from_entries) as $kn
     | ([$objs[] | select($kn[.f] == true)] | sort_by(-.m)) as $ko
@@ -314,28 +317,33 @@ def share_plan($all):
             | reduce $lmkeys[] as $p ({}; .[$p] = pick(.lm[$p]; $ll[$p])) | with_entries(select(.value != null)) end) as $lm
     | (reduce $objs[].ext as $e ({}; . + $e)) as $exto
     | ($exto | keys) as $ext
-    # githubRepoPaths は、ふだんは全ファイルで同じ。同じなら和を求めない
-    | (all($objs[]; .gh == $objs[0].gh)) as $ghsame
-    | (if $ghsame then {}
-       else reduce $objs[] as $o ({};
-           reduce ($o.gh | objects | to_entries[] | select(.value | type == "array")) as $e (.;
-               (.[$e.key] // []) as $a | .[$e.key] = $a + ([$e.value[] | strings] - $a))) end) as $gh
+    # githubRepoPaths は、Claude Code が起動したパスを先頭へ移し、無くなったパスを消す。そのためリポジトリごとに
+    # ほかの項目と同じく「変えたファイルの値」を写す。控えが無い初回だけは、全ファイルの和にする（並びは大元が先）
+    | (if $l == null then
+         reduce $objs[] as $o ({};
+             reduce ($o.gh | to_entries[] | select(.value | type == "array")) as $e (.;
+                 (.[$e.key] // []) as $a | .[$e.key] = $a + ([$e.value[] | strings] - $a)))
+       elif all($ko[]; .gh == $lg) then $lg
+       else ([($lg | keys[]), ($objs[].gh | keys[])] | unique) as $ghkeys
+            | reduce $ghkeys[] as $r ({}; .[$r] = pick(.gh[$r]; $lg[$r])) | with_entries(select(.value != null)) end) as $gh
     # 書き換えが要るファイル。当てた結果を丸ごと比べると遅いので、取り出した値で比べる（apply_share と同じ判定）。
     # top・lm は null（既定）の項目を持たないので、オブジェクトどうしで比べられる。ext と gh は全ファイルの和なので、
     # 数が同じなら足りないものは無い
     | ([$all[] | select(.v == null) | .f]
        + [$objs[] | select(.top != $top or .lm != $lm or (.ext | length) != ($exto | length)
-             or (($ghsame | not) and (. as $o | any($gh | keys_unsorted[]; . as $k | ($o.gh | if type == "object" then .[$k] else null end) != $gh[$k]))))
+             or .gh != $gh)
          | .f]) as $need
     # 当てるときは、消す項目（null）も要るので、全部の項目を持たせる
     | (reduce $keys[] as $k ({}; .[$k] = $top[$k])) as $topc
     | (reduce ([($ll | keys[]), ($objs[].lm | keys[])] | unique)[] as $p ({}; .[$p] = $lm[$p])) as $lmc
+    | (reduce ([($lg | keys[]), ($objs[].gh | keys[])] | unique)[] as $r ({}; .[$r] = $gh[$r])) as $ghc
     # 2つ以上のファイルで同じ項目が別々の値に変わっていて、変更時刻をまだ渡されていなければ、渡し直してもらう
     | (($mts == "") and (
         any($keys[]; . as $k | [$ko[] | .top[$k] | select(. != $lt[$k])] | unique | length > 1)
-        or any($lmc | keys[]; . as $p | [$ko[] | .lm[$p] | select(. != $ll[$p])] | unique | length > 1))) as $conflict
-    | {c: {top: $topc, lm: $lmc, ext: $ext, gh: $gh}, need: $need, conflict: $conflict,
-       ledger: ({files: ($objs | map(.f)), top: $top, lm: $lm} | tojson)};
+        or any($lmc | keys[]; . as $p | [$ko[] | .lm[$p] | select(. != $ll[$p])] | unique | length > 1)
+        or ($l != null and any($ghc | keys[]; . as $r | [$ko[] | .gh[$r] | select(. != $lg[$r])] | unique | length > 1)))) as $conflict
+    | {c: {top: $topc, lm: $lmc, ext: $ext, gh: $ghc}, need: $need, conflict: $conflict,
+       ledger: ({files: ($objs | map(.f)), top: $top, lm: $lm, gh: $gh} | tojson)};
 # settings.json の model（issue #45）。/model で既定を選ぶと model が消え、アカウントごとの /model の保存が効いてしまう。
 # model が無ければ、Claude Code の既定のモデル（公開カタログの控えの global_default）を書き、書いた値を MODEL_PIN に控える。
 # model が控えと同じなら cam が書いたものなので、既定が変わったら追う。控えと違えば本人が選んだものなので、控えを消して触らない。
@@ -443,18 +451,16 @@ apply_sync_plan() {
     for pj in ${need[@]+"${need[@]}"}; do
         [[ "$pj" == "$MASTER_JSON" && "$c" != null ]] && sync_claude_json "$HOME" null '[]' "$c"
     done
-    # 控えは、書くファイルが無いときも、前と違えば書く（初回に全部がそろっていたときなど）
+    # 控えは、書くファイルが無いときも、前と違えば書く（初回に全部がそろっていたときなど）。同じなら計画に出てこない
     [[ $got == 1 && -n "$sl" ]] && write_share_ledger "$sl"
     [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
     return 0
 }
 
-# 共通の値の控えを書く。同じなら書かない
+# 共通の値の控えを書く
 write_share_ledger() {
-    local tmp cur=""
-    # 控えは1行。read で読み、子プロセスを起動しない
-    [[ -f "$SHARE_LEDGER" ]] && { IFS= read -r cur <"$SHARE_LEDGER" || true; }
-    [[ "$cur" == "$1" ]] && return 0
+    local tmp
+    # 前と同じかは SHARE_PLAN が比べている（同じなら呼ばれない）
     tmp=$(mktemp "$CAM_HOME/.shared-config.XXXXXX") || return 0
     printf '%s\n' "$1" >"$tmp" && mv "$tmp" "$SHARE_LEDGER" || rm -f "$tmp"
 }

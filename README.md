@@ -56,7 +56,7 @@ MCP を消すときは `~/.claude.json` から消します（`env -u CLAUDE_CONF
 - `githubRepoPaths`
 - フォルダごとの CLAUDE.md の外部 include の承認（`projects[パス].hasClaudeMdExternalIncludesApproved`）
 
-`/config` の項目の許可リストは、Claude Code 2.1.334 のバイナリにある、ユーザーが変えられるグローバル設定のキーの一覧（`claude config set -g` が受け付けるもの）から作りました。一覧から、利用の記録（`tipsHistory`、`hasUsedBackslashReturn`、`remoteDialogSeen`、`lspRecommendationIgnoredCount`、`hasCompletedClaudeInChromeOnboarding`、`shiftEnterKeyBindingInstalled`）、入れ方の記録（`installMethod`、`autoUpdatesProtectedForNative`）、認証にかかわるもの（`apiKeyHelper`、`env`）を除いています。許可リストに無いキーは写しません。
+`/config` の項目の許可リストは、Claude Code 2.1.334 のバイナリにある、グローバル設定のキーの一覧から作りました。一覧から、利用の記録（`tipsHistory`、`hasUsedBackslashReturn`、`remoteDialogSeen`、`lspRecommendationIgnoredCount`、`hasCompletedClaudeInChromeOnboarding`、`shiftEnterKeyBindingInstalled`）、入れ方の記録（`installMethod`、`autoUpdatesProtectedForNative`）、認証にかかわるもの（`apiKeyHelper`、`env`）を除いています。許可リストに無いキーは写しません。
 
 `autoUpdates`、`theme`、`verbose`、`preferredNotifChannel`、`editorMode`、`autoCompactEnabled`、`autoScrollEnabled`、`showTurnDuration`、`externalEditorContext`、`showMessageTimestamps`、`diffTool`、`todoFeatureEnabled`、`showExpandedTodos`、`briefTranscript`、`diffSidebarOpen`、`messageIdleNotifThresholdMs`、`autoConnectIde`、`autoInstallIdeExtension`、`fileCheckpointingEnabled`、`terminalProgressBarEnabled`、`showStatusInTerminalTab`、`taskCompleteNotifEnabled`、`inputNeededNotifEnabled`、`agentPushNotifEnabled`、`respectGitignore`、`claudeInChromeDefaultEnabled`、`lspRecommendationDisabled`、`lspRecommendationNeverPlugins`、`copyFullResponse`、`copyOnSelect`、`leftArrowOpensAgents`、`defaultToAgentsView`、`prStatusFooterEnabled`、`remoteControlAtStartup`、`autoUploadSessions`、`autoAddRemoteControlDaemonWorker`、`workflowSizeGuideline`
 
@@ -68,11 +68,12 @@ MCP を消すときは `~/.claude.json` から消します（`env -u CLAUDE_CONF
 - 2つ以上のファイルで同じ項目が別々の値に変わっていたら、変更時刻が新しいファイルの値を使います
 - 控えに無いファイル（新しく加わったプロファイル）の値は「変えたもの」とみなさず、共通の値で上書きします
 - 控えが無い初回は、どこかのファイルにある値を全部に入れます
-- `githubRepoPaths` は全ファイルの和にし、外部 include の承認は、どこかで承認したフォルダを全部で承認済みにします。どちらも、消したことは写しません
+- `githubRepoPaths` も、リポジトリごとに同じ決め方で写します。Claude Code は、起動したパスを先頭へ移し、無くなったパスを消すので、その並びと削除も全部に効きます。控えが無い初回だけは、全ファイルの和にします
+- 外部 include の承認は、どこかで承認したフォルダを全部で承認済みにします。承認を外したことは写しません
 - 書くときは一時ファイルに書いてから置き換えます。書く直前にファイルを読み直し、足りない差分だけを当てます
 - 共通の項目は、同期のロック（`~/.cam/.sync.lock`）を取れたときだけ書きます。読めない `.claude.json` があるときは、共通の項目の同期を飛ばします
 
-動いているセッションの Claude Code も `.claude.json` を書きます。Claude Code は自分のロックの中でファイルを読み直してから書くので、ふだんは cam の書いた値を古い値で戻しません。cam の書き込みと Claude Code の書き込みがちょうど重なると、片方の変更が消えることがあります。この重なりは、前の版からある MCP の同期と同じです。
+動いているセッションの Claude Code も `.claude.json` を書きます。Claude Code は自分のロックの中でファイルを読み直してから書くので、ふだんは cam の書いた値を古い値で戻しません。cam の書き込みと Claude Code の書き込みがちょうど重なると、片方の変更が消えることがあります。MCP の同期では大元が勝つので、こうして古い値に戻ったファイルは次の同期で直ります。共通の項目では、控えと違う値を「変えたもの」とみなすので、古い値に戻ったファイルがあると、その古い値が全部に写ります。
 
 ### /model と effort
 
@@ -83,9 +84,10 @@ MCP を消すときは `~/.claude.json` から消します（`env -u CLAUDE_CONF
 - `model` が控えと同じなら cam が書いたものとして扱い、既定のモデルが変わったら新しい値に書き換えます
 - `model` が控えと違えば本人が選んだものなので、控えを消して、それからは触りません
 - 既定のモデルが分からないとき（カタログの控えが無い、読めない）は書きません
+- 本人が `/model` で、cam の控えと同じモデルをはっきり選んだときは、cam が書いたものと見分けられません。そのモデルは、既定のモデルが変わると一緒に変わります
 - `settings.json` がリンク（dotfiles など）でも、リンクは残して指す先の実体を書きます
 
-`settings.json` の `model` に `"default"` を書く方法はとりませんでした。2.1.334 で試すと、`"default"` はそのまま `default` という名前のモデルとして扱われたためです。
+`settings.json` の `model` に `"default"` を書く方法はとりませんでした。2.1.334 で、偽の API キーと空の設定ディレクトリで起動して試すと、起動の行（init）のモデルが `default` のままでした。どのモデルとして扱われるかは確かめられていません。
 
 effort は、Claude Code 2.1.334 のバイナリで次の順に決まります（バイナリを読んだ範囲）。先に当たったものを使います。
 
@@ -96,7 +98,7 @@ effort は、Claude Code 2.1.334 のバイナリで次の順に決まります�
 5. ユーザーの `settings.json` の `effortLevel`。2.1.334 では、古いモデル（`claude-opus-5`、`claude-fable-5-1` まで）にだけ効きます。`claude-opus-5-5` と `claude-fable-5-2` には効きません
 6. 組織の既定、モデルの既定（カタログの `default_effort`）、無ければ `high`
 
-`/effort` は、選んだ値を `settings.json` の `modelSettings.<モデル>.effortLevel` に書きます。`settings.json` はリンクで共通なので、effort はもともと全アカウントに効きます。アカウントの側の保存（`cache/model-catalog/*-cc.json` の `thinking_by_model`）は、2.1.334 のバイナリではスキーマに出てくるだけで、読むコードが見つかりませんでした。2026-12-03 に手元の会話の記録（`api-request` の `output_config.effort`）を数えると、直近10時間の Opus 5.5 の要求 1702 件のうち 1701 件が `high`、Fable 5.2 の要求 2705 件がすべて `xhigh` でした。どちらも `settings.json` の `modelSettings` の値と同じで、アカウントの側の保存（`medium`）とは違います。残りの1件（Opus 5.5 で `xhigh`）の理由は確かめていません。
+`/effort` は、選んだ値を `settings.json` の `modelSettings.<モデル>.effortLevel` に書きます。`settings.json` はリンクで共通なので、effort はもともと全アカウントに効きます。アカウントの側の保存（`cache/model-catalog/*-cc.json` の `thinking_by_model`）は、2.1.334 のバイナリではスキーマに出てくるだけで、読むコードが見つかりませんでした。2026-12-03 に手元の会話の記録（`api-request` の `output_config.effort`）を数えました。直近10時間の Fable 5.2 の要求 2705 件は、すべて `xhigh` でした。`settings.json` は `modelSettings.claude-fable-5-2.effortLevel` が `xhigh`、全体の `effortLevel` が `high` で、どのアカウントの側の保存も `medium` です。記録と同じなのは `modelSettings` だけです。Opus 5.5 の要求 1702 件のうち 1701 件は `high` で、`modelSettings.claude-opus-5-5.effortLevel` と同じでした。残りの1件（`xhigh`）は、ほぼ Fable 5.2 で動いていたセッションで、会話の要約の直後に1回だけ Opus 5.5 になった要求です。Fable 5.2 の effort を引き継いだものと見ていますが、確かめていません。
 
 ### MCP のログインを分けたままにする理由
 
