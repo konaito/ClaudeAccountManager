@@ -229,6 +229,22 @@ touch "$HOME/.cam/refresh-at"
 run coo
 check "時刻を書けなければ走らせない" "$(calls) $(rc) $(out | grep -c '^coo  *走らせなかった')" "0 1 1"
 
+# 17. claude が PATH に無ければ走らせず、理由を出して失敗にする。試した時刻は残さない（issue #32）。
+#     残すと、走らせていないのに次の10分は試せなくなる。メニューバーのアプリは launchd の短い PATH で cam を呼ぶ。
+#     絞った PATH で claude が見つからないことを確かめてから流し、見つかれば中断する
+setup coo
+key coo $((NOW - 60)) $((NOW + 86400))
+mkdir -p "$tmp/jqbin"; ln -sf "$(command -v jq)" "$tmp/jqbin/jq"
+NOCLAUDE="$tmp/jqbin:/usr/bin:/bin:/usr/sbin:/sbin"
+found=$(env PATH="$NOCLAUDE" /bin/bash -c 'command -v claude')
+[[ -z "$found" ]] || { echo "中断: 絞った PATH でも claude が見つかる: $found"; exit 2; }
+case "$HOME" in "$tmp"/*) ;; *) echo "中断: HOME が一時ディレクトリではない: $HOME"; exit 2 ;; esac
+env PATH="$NOCLAUDE" "$CAM" refresh coo >"$tmp/out" 2>&1 </dev/null
+echo $? >"$tmp/rc"
+check "claude が無ければ走らせず、理由を出す" "$(out | grep -c '^coo  *走らせなかった: claude が見つからない')" "1"
+check "claude が無いときの終了コードは 1" "$(rc)" "1"
+check "claude が無いときは試した時刻を残さない" "$([[ -e "$HOME/.cam/refresh-at/coo" ]] && echo left || echo none)" "none"
+
 # 14. cam usage の期限切れの理由に cam refresh を案内する
 setup coo
 key coo $((NOW - 60)) $((NOW + 86400))
