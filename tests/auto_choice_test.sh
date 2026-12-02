@@ -49,20 +49,22 @@ setup_bin() {  # setup_bin <--default のコマンド（無ければ -）> <名�
     rm -rf "$HOME"
     mkdir -p "$HOME/.cam/bin" "$HOME/.cam/profiles"
     for n in "$@"; do
-        printf '#!/bin/sh\n%s\necho "%s"\n' "$MARK" "$n" >"$HOME/.cam/bin/$n"
+        printf '#!/bin/sh\n%s\necho "%s" "$@"\n' "$MARK" "$n" >"$HOME/.cam/bin/$n"
         chmod +x "$HOME/.cam/bin/$n"
         [[ "$n" == "$def" ]] || mkdir -p "$HOME/.cam/profiles/$n"
     done
 }
-expect_auto() {  # expect_auto <説明> <今の時刻> <期待する起動先> <入力の行...>
+expect_auto() {  # expect_auto <説明> <今の時刻> <期待する起動先> <入力の行...>。ARGS に cam auto の引数を入れられる
     local desc="$1" now="$2" want="$3" f; shift 3
+    local -a args=()
+    [[ -n "${ARGS:-}" ]] && read -r -a args <<<"$ARGS"
     case "$HOME" in "$tmp"/*) ;; *) echo "中断: HOME が一時ディレクトリではない: $HOME"; exit 2 ;; esac
     [[ "$(command -v claude)" == "$tmp/fakebin/claude" ]] || { echo "中断: claude が偽物を指していない: $(command -v claude)"; exit 2; }
     for f in "$HOME/.cam/bin"/*; do
         [[ -x "$f" ]] && grep -qx "$MARK" "$f" || { echo "中断: 偽物ではないコマンドがある: $f"; exit 2; }
     done
     printf '%s\n' "$@" >"$tmp/rows"
-    got=$(CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$now "$CAM" auto 2>"$tmp/err"; echo "exit=$?")
+    got=$(CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$now "$CAM" auto ${args[@]+"${args[@]}"} 2>"$tmp/err"; echo "exit=$?")
     got=${got//$'\n'/ }
     if [[ "$got" == "$want" ]]; then echo "ok   $desc"; else echo "FAIL $desc"; echo "     want: $want"; echo "     got:  $got"; fail=1; fi
 }
@@ -120,6 +122,61 @@ if grep -q '^cam: 使えるコマンドがありません。いちばん早く�
 else
     echo "FAIL 全部が上限なら戻る時刻を出す"; echo "     got:  $(head -1 "$tmp/err")"; fail=1
 fi
+
+# ---- Fable の週枠（issue #41） ----
+# 行の9列目が Fable の週枠の使用率、10列目がそのリセット時刻。8列目はわけで、無ければ -。
+# 2026-12-02 23:32 の実例に近い形。ceo は5時間枠も全モデルの週枠も cto より空いているが、Fable の週枠が 100%
+T2332=1796221920        # 2026-12-02 23:32 JST
+R7=1796731199           # 2026-12-08 20:59 JST
+expect "Fable の週枠だけが 100% のコマンドを選ばない" "cam auto: cto" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+
+# Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする。
+# ceo は Fable の週枠の残りが 5% で、保護枠（15%）を割るので通常候補にしない
+expect "Fable の週枠の残りが保護枠を割るコマンドは通常候補にしない" "cam auto: cto" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 95.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+
+# Fable の週枠が分からない（9列目が無い、か -）コマンドは、それだけでは外さない
+expect "Fable の週枠が分からなければ外さない" "cam auto: ceo" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+
+# 全部が Fable の週枠で上限なら起動せず、Fable の週枠のリセットで戻る時刻を出す
+setup_bin - ceo cto
+expect_auto "全部が Fable の週枠で上限なら起動しない" $T2332 "exit=1" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 100.0 $((R7 + 3600))"
+if grep -q "^cam: 使えるコマンドがありません。いちばん早く戻るのは ceo（12/8 20:59）" "$tmp/err"; then
+    echo "ok   Fable の週枠で上限なら Fable のリセットで戻る時刻を出す"
+else
+    echo "FAIL Fable の週枠で上限なら Fable のリセットで戻る時刻を出す"; echo "     got:  $(head -1 "$tmp/err")"; fail=1
+fi
+
+# --model で Fable 以外を指定したときは、Fable の週枠を見ない
+ARGS="--model sonnet" expect_auto "--model sonnet なら Fable の週枠を見ない" $T2332 "ceo --model sonnet exit=0" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+ARGS="--model=claude-opus-5-5" expect_auto "--model=<Fable 以外> でも Fable の週枠を見ない" $T2332 "ceo --model=claude-opus-5-5 exit=0" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+ARGS="--model claude-fable-5-2" expect_auto "--model で Fable を指定したら Fable の週枠を見る" $T2332 "cto --model claude-fable-5-2 exit=0" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+ARGS="--model default" expect_auto "--model の別名は Fable かもしれないので Fable の週枠を見る" $T2332 "cto --model default exit=0" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+ARGS="-p --model" expect_auto "--model の値が無ければ Fable の週枠を見る" $T2332 "cto -p --model exit=0" \
+    "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
+    "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
+
+# 判定できないとき、古い控えで Fable の週枠が 100% のコマンドは後にする
+setup_bin - agent ceo coo
+expect_auto "判定できないとき古い控えで Fable の週枠が上限のコマンドは後にする" $T0130 "coo exit=0" \
+    "agent ok 100.0 81.0 1795798740 1796180340 $T0130" \
+    "ceo cached 0.0 10.0 0 1796126340 1795717353 expired 100.0 1796126340" \
+    "coo cached 0.0 49.0 0 1796021940 1795717353 expired 30.0 1796021940"
 
 # 判定できないときの試験で、トークンが無いので claude は1回も走らない
 if [[ ! -e "$tmp/claude_calls" ]]; then

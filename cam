@@ -585,9 +585,13 @@ oauth_of() {
     echo "$oauth"
 }
 
-# 使用率を API から取り、「状態 5h 7d 5hのリセット 7dのリセット [わけ]」で出す。
+# 使用率を API から取り、「状態 5h 7d 5hのリセット 7dのリセット わけ Fable Fableのリセット」で出す。
 # 状態は ok（取れた）、limited（429 で断られた）、notoken（トークンが無いか期限切れ）、error（それ以外）。
-# ok 以外は数値の欄が「- - 0 0」になる。リセット時刻は epoch 秒で、不明は 0。
+# ok 以外は数値の欄が「- - 0 0」と「- 0」になる。リセット時刻は epoch 秒で、不明は 0。わけが無いときは -。
+# Fable は Fable の週枠の使用率（issue #41）。全モデルの週枠（seven_day）とは別の枠で、応答の limits[] のうち
+# kind が weekly_scoped で scope.model.display_name が Fable の行に入っている（2026-12-02 に ceo の応答で確認）。
+# Claude Code 本体も同じ行を「Current week (Fable)」として出す。行が無いとき（Fable の週枠の無いプランなど）と、
+# limits の形が違うときは、Fable の欄だけを「- 0」にし、5時間枠と全モデルの週枠はそのまま使う。
 # トークンの期限（expiresAt、ミリ秒）を過ぎていれば、API を呼ばずに notoken を返し、わけの欄に expired を付ける。
 # 期限切れのトークンでも API は 401 でなく 429 を返すことがあり、limited と見分けられないため（issue #17）。
 # /api/oauth/usage は公開されていない API で、低い頻度でも 429 を返すことがある。
@@ -598,10 +602,10 @@ usage_of() {
     local oauth tok exp res code body line
     oauth=$(oauth_of "$1")
     tok=$(jq -r '.accessToken // empty' <<<"$oauth" 2>/dev/null)
-    [[ -n "$tok" ]] || { echo "notoken - - 0 0"; return 0; }
+    [[ -n "$tok" ]] || { echo "notoken - - 0 0 - - 0"; return 0; }
     exp=$(jq -r '.expiresAt | numbers | floor' <<<"$oauth" 2>/dev/null)
     if [[ -n "$exp" ]] && (( exp / 1000 <= $(date +%s) )); then
-        echo "notoken - - 0 0 expired"
+        echo "notoken - - 0 0 expired - 0"
         return 0
     fi
     [[ -z "${CAM_TEST_API_LOG:-}" ]] || echo "$1" >>"$CAM_TEST_API_LOG"
@@ -617,45 +621,57 @@ usage_of() {
     body=${res%$'\n'*}
     case "$code" in
         200) ;;
-        429) echo "limited - - 0 0"; return 0 ;;
-        401) echo "notoken - - 0 0"; return 0 ;;
-        *) echo "error - - 0 0"; return 0 ;;
+        429) echo "limited - - 0 0 - - 0"; return 0 ;;
+        401) echo "notoken - - 0 0 - - 0"; return 0 ;;
+        *) echo "error - - 0 0 - - 0"; return 0 ;;
     esac
     line=$(jq -r 'def epoch: try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch 0;
+                  def fable: try ([.limits[]? | objects | select(.kind == "weekly_scoped")
+                                   | select((.scope | objects | .model | objects | .display_name | strings
+                                             | test("^fable\\b"; "i")) // false)
+                                   | {p: (.percent_precise // .percent), r: .resets_at}
+                                   | select(.p | type == "number")] | max_by(.p)) catch null;
                   select(.five_hour.utilization != null)
+                  | fable as $f
                   | "ok \(.five_hour.utilization) \(.seven_day.utilization // 0)"
-                    + " \(.five_hour.resets_at | epoch) \(.seven_day.resets_at | epoch)"' <<<"$body" 2>/dev/null)
-    echo "${line:-error - - 0 0}"
+                    + " \(.five_hour.resets_at | epoch) \(.seven_day.resets_at | epoch) -"
+                    + (if $f == null then " - 0" else " \($f.p) \($f.r // "" | epoch)" end)' <<<"$body" 2>/dev/null)
+    echo "${line:-error - - 0 0 - - 0}"
 }
 
-# 前回取れた使用率の控え。1行「5h 7d 5hのリセット 7dのリセット 取った時刻」で、コマンドごとに1ファイル。
+# 前回取れた使用率の控え。1行「5h 7d 5hのリセット 7dのリセット 取った時刻 Fable Fableのリセット」で、コマンドごとに1ファイル。
+# Fable の2列は issue #41 で足した。前の版が書いた5列の控えは、Fable の週枠が分からないもの（- 0）として読む。
 USAGE_CACHE="$CAM_HOME/usage-cache"
 
-# 1コマンドぶんの行「名前 状態 5h 7d 5hのリセット 7dのリセット 値の時刻 [わけ]」を出す。
+# 1コマンドぶんの行「名前 状態 5h 7d 5hのリセット 7dのリセット 値の時刻 わけ Fable Fableのリセット」を出す。
+# わけが無いときは -。Fable の週枠が分からないときは「- 0」。
 # 取れたら控えを書き、取れなければ控えを状態 cached で出す。
 # トークンの期限切れも、控えがあれば cached で出す。起動すれば Claude Code がトークンを更新するので、
 # 新しい控えは cam auto で使ってよい。わけの欄に expired を残し、表示と --json に理由を出す。
 # 控えのリセット時刻を過ぎた枠は、使用率を 0、リセット時刻を不明にする。
 usage_row() {
-    local name="$1" now st five seven r5 r7 why at tmp
+    local name="$1" now st five seven r5 r7 why fable rf at tmp
     now=$(date +%s)
-    read -r st five seven r5 r7 why <<<"$(usage_of "$name")"
+    read -r st five seven r5 r7 why fable rf <<<"$(usage_of "$name")"
+    why=${why:--}
     if [[ "$st" == ok ]]; then
         mkdir -p "$USAGE_CACHE"
         tmp=$(mktemp "$USAGE_CACHE/.$name.XXXXXX")
-        echo "$five $seven $r5 $r7 $now" >"$tmp"
+        echo "$five $seven $r5 $r7 $now $fable $rf" >"$tmp"
         mv "$tmp" "$USAGE_CACHE/$name"
-        echo "$name ok $five $seven $r5 $r7 $now"
+        echo "$name ok $five $seven $r5 $r7 $now - $fable $rf"
         return 0
     fi
     if [[ -f "$USAGE_CACHE/$name" ]] \
-        && read -r five seven r5 r7 at <"$USAGE_CACHE/$name" && [[ -n "$at" ]]; then
+        && read -r five seven r5 r7 at fable rf <"$USAGE_CACHE/$name" && [[ -n "$at" ]]; then
+        fable=${fable:--}; rf=${rf:-0}
         if [[ "$r5" -gt 0 && "$r5" -le "$now" ]]; then five=0; r5=0; fi
         if [[ "$r7" -gt 0 && "$r7" -le "$now" ]]; then seven=0; r7=0; fi
-        echo "$name cached $five $seven $r5 $r7 $at${why:+ $why}"
+        if [[ "$rf" -gt 0 && "$rf" -le "$now" ]]; then fable=0; rf=0; fi
+        echo "$name cached $five $seven $r5 $r7 $at $why $fable $rf"
         return 0
     fi
-    echo "$name $st - - 0 0 0${why:+ $why}"
+    echo "$name $st - - 0 0 0 $why - 0"
 }
 
 # リセット時刻（epoch 秒）をこの Mac の時刻で出す。不明なら「?」
@@ -690,17 +706,19 @@ collect_usage() {
 # 残った値の分からないコマンドの中では、控えの5時間枠のリセット時刻を過ぎていて、7日枠が上限でないものを先にする。
 # usage_row はリセット時刻を過ぎた枠を 0% とリセット時刻 0 にして渡すので、0% でリセット時刻 0 も過ぎたものに数える。
 # 同じ順位の中では --default のコマンド、無ければコマンド順で先のほう。
+# 引数に 0 を渡すと Fable の週枠を見ない（choose_of と同じ）。控えの Fable の週枠が 100% のものも後にする。
 fallback_of() {
-    local rank name fallback="" frank=9
+    local fab="${1:-1}" rank name fallback="" frank=9
     while read -r rank name; do
         if [[ -z "$fallback" || $rank -lt $frank ]] \
             || [[ $rank -eq $frank && -d "$PROFILES/$fallback" && ! -d "$PROFILES/$name" ]]; then
             fallback="$name"; frank=$rank
         fi
-    done < <(awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v stale="$STALE_SECONDS" '
+    done < <(awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v stale="$STALE_SECONDS" -v fab="$fab" '
         $2 == "ok" || ($2 == "cached" && now - $7 <= stale) { next }
         {
-            passed = $2 == "cached" && (($5 > 0 && $5 <= now) || ($5 == 0 && $3 + 0 == 0)) && $4 + 0 < 100
+            fb = (fab && $9 != "" && $9 != "-") ? $9 + 0 : -1
+            passed = $2 == "cached" && (($5 > 0 && $5 <= now) || ($5 == 0 && $3 + 0 == 0)) && $4 + 0 < 100 && fb < 100
             print (passed ? 0 : 1), $1
         }')
     echo "$fallback"
@@ -713,27 +731,35 @@ fallback_of() {
 #   none <名前> <時刻>     値の分かる全コマンドが上限。<名前> がいちばん早く戻る（epoch 秒）
 #   none - 0               上限で、戻る時刻も分からない
 #   unknown                使えるコマンドが無く、使用率の分からないコマンドがある
-# 使える: 5時間枠も7日枠も 100% 未満。使用率が取れず控えも無いコマンドは候補にしない。
+# 使える: 5時間枠も7日枠も 100% 未満で、Fable の週枠も 100% 未満。使用率が取れず控えも無いコマンドは候補にしない。
+# Fable の週枠（9列目）が分からない（- か列が無い）コマンドは、Fable の週枠では外さない。
+# 引数に 0 を渡すと Fable の週枠を見ない。cam auto が --model で Fable 以外のモデルを指定されたときに使う（fable_applies）。
+# Fable の週枠を見るときは、Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする。
+# 起動するモデルが Fable なので、先に尽きるほうの週枠で保護枠を残す（issue #41）。
 # 控え（cached）の値は、取った時刻が STALE_SECONDS 以内なら取れた値と同じに扱い、それより古ければ
 # 使用率の分からないコマンドとして扱う。同じスコアならコマンド順で先のほう。
 # CAM_TEST_NOW で今の時刻（epoch 秒）を差し替えられる（選び方を試す用）。
 choose_of() {
     awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v rr="$RESERVE_RATE" -v rh="$RESERVE_HOURS" \
-        -v ww="$WEEKLY_WEIGHT" -v dh="$EST_FIVE" -v dw="$EST_WEEK" -v stale="$STALE_SECONDS" '
+        -v ww="$WEEKLY_WEIGHT" -v dh="$EST_FIVE" -v dw="$EST_WEEK" -v stale="$STALE_SECONDS" -v fab="${1:-1}" '
         $2 != "ok" && $2 != "cached" { unknown = 1; next }
         $2 == "cached" && now - $7 > stale { unknown = 1; next }
-        $3 >= 100 || $4 >= 100 {
+        # fb は Fable の週枠の使用率。見ないときと分からないときは -1
+        { fb = (fab && $9 != "" && $9 != "-") ? $9 + 0 : -1 }
+        $3 >= 100 || $4 >= 100 || fb >= 100 {
             # 上限の枠のリセットのうち遅いほうで戻る。リセット時刻が分からない枠があれば数えない
             t = 0; bad = 0
             if ($3 >= 100) { if ($5 > 0) t = $5; else bad = 1 }
             if ($4 >= 100) { if ($6 > 0) { if ($6 > t) t = $6 } else bad = 1 }
+            if (fb >= 100) { if ($10 > 0) { if ($10 > t) t = $10 } else bad = 1 }
             if (!bad && (rname == "" || t < rat)) { rname = $1; rat = t }
             next
         }
         {
-            h = 1 - $3 / 100; w = 1 - $4 / 100
+            h = 1 - $3 / 100; w = 1 - $4 / 100; rw = $6
+            if (fb >= 0 && 1 - fb / 100 < w) { w = 1 - fb / 100; rw = $10 }
             # 7日枠のリセット時刻が分からないときは、保護枠をいちばん大きくする
-            tw = ($6 > 0) ? ($6 - now) / 3600 : rh
+            tw = (rw > 0) ? (rw - now) / 3600 : rh
             if (tw < 0) tw = 0
             f = tw / rh; if (f > 1) f = 1
             r = rr * f
@@ -776,9 +802,9 @@ reason_of() {
 }
 
 print_usage_rows() {
-    local name st five seven r5 r7 at why note now
+    local name st five seven r5 r7 at why fable rf note fnote now
     now=${CAM_TEST_NOW:-$(date +%s)}
-    while read -r name st five seven r5 r7 at why; do
+    while read -r name st five seven r5 r7 at why fable rf; do
         [[ -n "$name" ]] || continue
         if [[ "$st" != ok && "$st" != cached ]]; then
             printf '  %-10s 不明（%s）\n' "$name" "$(reason_of "$st" "$name" "$why")"
@@ -793,14 +819,19 @@ print_usage_rows() {
             fi
             (( now - at > STALE_SECONDS )) && note+="。5時間より前の値なので cam auto では使わない"
         fi
-        printf '  %-10s 5h %5.1f%%（%s まで）  7d %5.1f%%（%s まで）%s\n' \
-            "$name" "$five" "$(until_of "$r5" '%H:%M')" "$seven" "$(until_of "$r7" '%-m/%-d %H:%M')" "$note"
+        fnote=""
+        if [[ -n "$fable" && "$fable" != - ]]; then
+            fnote=$(printf '  Fable %5.1f%%（%s まで）' "$fable" "$(until_of "${rf:-0}" '%-m/%-d %H:%M')")
+        fi
+        printf '  %-10s 5h %5.1f%%（%s まで）  7d %5.1f%%（%s まで）%s%s\n' \
+            "$name" "$five" "$(until_of "$r5" '%H:%M')" "$seven" "$(until_of "$r7" '%-m/%-d %H:%M')" "$fnote" "$note"
     done
 }
 
 # メニューバーのアプリが読む JSON。
 # status は ok・cached・limited・notoken・error。as_of は値を取った時刻（epoch 秒）。
 # 使用率が取れず控えも無いコマンドは five_hour などが null になる。
+# seven_day_fable は Fable の週枠の使用率（issue #41）。分からないとき（Fable の週枠の無いプラン、前の版の控え）は null。
 # reason は ok と cached では null。ただしトークンの期限切れの控え（cached）には期限切れの理由を入れる。
 # best は cam auto が選ぶコマンドで、選べないときは null。
 # choice は choose_of の結果（normal・fallback・none・unknown）。
@@ -811,8 +842,8 @@ print_usage_rows() {
 # $5 と $6 に、それぞれの名前を改行区切りで渡す。
 usage_json() {
     local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}"
-    local name st five seven r5 r7 at why email
-    while read -r name st five seven r5 r7 at why; do
+    local name st five seven r5 r7 at why fable rf email
+    while read -r name st five seven r5 r7 at why fable rf; do
         [[ -n "$name" ]] || continue
         if [[ -d "$PROFILES/$name" ]]; then
             email=$(account_of "$PROFILES/$name/.claude.json")
@@ -821,13 +852,15 @@ usage_json() {
         fi
         jq -n --arg name "$name" --arg email "$email" --arg st "$st" --arg reason "$(reason_of "$st" "$name" "$why")" --arg why "$why" \
             --arg five "$five" --arg seven "$seven" --arg r5 "$r5" --arg r7 "$r7" --arg at "$at" \
+            --arg fable "$fable" --arg rf "$rf" \
             'def num: if . == "" or . == "-" then null else tonumber end;
              def at: if . == "" or . == "0" then null else tonumber end;
              {name: $name, email: $email, status: $st,
               reason: (if $st == "ok" or ($st == "cached" and $why != "expired") then null else $reason end),
               as_of: ($at | at),
               five_hour: ($five | num), seven_day: ($seven | num),
-              five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at)}'
+              five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
+              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at)}'
     done <<<"$rows" | jq -s --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
         --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "$(date +%s)" \
         'def names: split("\n") | map(select(. != ""));
@@ -897,20 +930,41 @@ cmd_usage() {
     esac
 }
 
+# claude に渡す引数で、起動するモデルが Fable かもしれなければ 0 を返す（issue #41）。
+# --model <値> か --model=<値> が sonnet・haiku・opus のどれかを含み、fable を含まないときだけ 1 を返す。
+# 別名（default など）は解決せず、Fable かもしれないものとして扱う。settings.json の model と ANTHROPIC_MODEL は見ない。
+fable_applies() {
+    local a model="" want=0
+    for a in "$@"; do
+        if [[ $want == 1 ]]; then model="$a"; want=0; continue; fi
+        case "$a" in
+            --model) want=1 ;;
+            --model=*) model="${a#--model=}" ;;
+        esac
+    done
+    model=$(tr '[:upper:]' '[:lower:]' <<<"$model")
+    case "$model" in
+        *fable*) return 0 ;;
+        *sonnet* | *haiku* | *opus*) return 1 ;;
+    esac
+    return 0
+}
+
 # 7日枠の保護枠を残す方式で選んだコマンドを、何も表示せずに起動する。
 # 保護枠を使うときは1行だけ知らせる。全コマンドが上限なら起動しない。
 # 通常候補が無い（fallback か unknown）とき、トークンの期限切れで値の分からないコマンドがあれば、
 # cam refresh で1つずつ更新し、使用率を取り直してから選び直す（issue #29。auto_refresh）。
 cmd_auto() {
-    local rows mode best next_at targets
+    local rows mode best next_at targets fab=1
+    fable_applies "$@" || fab=0
     rows=$(collect_usage)
     [[ -n "$rows" ]] || die "コマンドがありません（cam add）"
-    read -r mode best next_at <<<"$(choose_of <<<"$rows")"
+    read -r mode best next_at <<<"$(choose_of "$fab" <<<"$rows")"
     if [[ "$mode" == fallback || "$mode" == unknown ]]; then
         targets=$(auto_refresh_targets <<<"$rows")
         if [[ -n "$targets" ]]; then
             rows=$(auto_refresh "$rows" "$targets")
-            read -r mode best next_at <<<"$(choose_of <<<"$rows")"
+            read -r mode best next_at <<<"$(choose_of "$fab" <<<"$rows")"
         fi
     fi
     case "$mode" in
@@ -922,7 +976,7 @@ cmd_auto() {
             print_usage_rows <<<"$rows" >&2
             exit 1 ;;
         *)
-            best=$(fallback_of <<<"$rows")
+            best=$(fallback_of "$fab" <<<"$rows")
             echo "cam: 使えるアカウントが判定できないので $best で起動します" >&2
             print_usage_rows <<<"$rows" >&2 ;;
     esac
