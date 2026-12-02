@@ -706,18 +706,18 @@ collect_usage() {
 # 残った値の分からないコマンドの中では、控えの5時間枠のリセット時刻を過ぎていて、7日枠が上限でないものを先にする。
 # usage_row はリセット時刻を過ぎた枠を 0% とリセット時刻 0 にして渡すので、0% でリセット時刻 0 も過ぎたものに数える。
 # 同じ順位の中では --default のコマンド、無ければコマンド順で先のほう。
-# 引数に 0 を渡すと Fable の週枠を見ない（choose_of と同じ）。控えの Fable の週枠が 100% のものも後にする。
+# 控えの Fable の週枠が 100% のものも後にする。Fable の週枠を見ないコマンドは、mask_fable で9列目を - にして渡す。
 fallback_of() {
-    local fab="${1:-1}" rank name fallback="" frank=9
+    local rank name fallback="" frank=9
     while read -r rank name; do
         if [[ -z "$fallback" || $rank -lt $frank ]] \
             || [[ $rank -eq $frank && -d "$PROFILES/$fallback" && ! -d "$PROFILES/$name" ]]; then
             fallback="$name"; frank=$rank
         fi
-    done < <(awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v stale="$STALE_SECONDS" -v fab="$fab" '
+    done < <(awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v stale="$STALE_SECONDS" '
         $2 == "ok" || ($2 == "cached" && now - $7 <= stale) { next }
         {
-            fb = (fab && $9 != "" && $9 != "-") ? $9 + 0 : -1
+            fb = ($9 != "" && $9 != "-") ? $9 + 0 : -1
             passed = $2 == "cached" && (($5 > 0 && $5 <= now) || ($5 == 0 && $3 + 0 == 0)) && $4 + 0 < 100 && fb < 100
             print (passed ? 0 : 1), $1
         }')
@@ -733,7 +733,7 @@ fallback_of() {
 #   unknown                使えるコマンドが無く、使用率の分からないコマンドがある
 # 使える: 5時間枠も7日枠も 100% 未満で、Fable の週枠も 100% 未満。使用率が取れず控えも無いコマンドは候補にしない。
 # Fable の週枠（9列目）が分からない（- か列が無い）コマンドは、Fable の週枠では外さない。
-# 引数に 0 を渡すと Fable の週枠を見ない。cam auto が --model で Fable 以外のモデルを指定されたときに使う（fable_applies）。
+# 起動するモデルが Fable でないコマンドは、mask_fable で9列目を - にして渡す（issue #43）。
 # Fable の週枠を見るときは、Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする。
 # 起動するモデルが Fable なので、先に尽きるほうの週枠で保護枠を残す（issue #41）。
 # 控え（cached）の値は、取った時刻が STALE_SECONDS 以内なら取れた値と同じに扱い、それより古ければ
@@ -741,11 +741,11 @@ fallback_of() {
 # CAM_TEST_NOW で今の時刻（epoch 秒）を差し替えられる（選び方を試す用）。
 choose_of() {
     awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v rr="$RESERVE_RATE" -v rh="$RESERVE_HOURS" \
-        -v ww="$WEEKLY_WEIGHT" -v dh="$EST_FIVE" -v dw="$EST_WEEK" -v stale="$STALE_SECONDS" -v fab="${1:-1}" '
+        -v ww="$WEEKLY_WEIGHT" -v dh="$EST_FIVE" -v dw="$EST_WEEK" -v stale="$STALE_SECONDS" '
         $2 != "ok" && $2 != "cached" { unknown = 1; next }
         $2 == "cached" && now - $7 > stale { unknown = 1; next }
         # fb は Fable の週枠の使用率。見ないときと分からないときは -1
-        { fb = (fab && $9 != "" && $9 != "-") ? $9 + 0 : -1 }
+        { fb = ($9 != "" && $9 != "-") ? $9 + 0 : -1 }
         $3 >= 100 || $4 >= 100 || fb >= 100 {
             # 上限の枠のリセットのうち遅いほうで戻る。リセット時刻が分からない枠があれば数えない
             t = 0; bad = 0
@@ -840,11 +840,14 @@ print_usage_rows() {
 # cam usage --json --refresh が更新する対象で、--json だけのときは出すだけで更新しない。
 # refreshing は、この JSON を出した後に cam が更新するコマンドの名前。--refresh の1件目にだけ入り、ほかは空。
 # $5 と $6 に、それぞれの名前を改行区切りで渡す。
+# model は cam auto が起動するときのモデルで、決まらなければ null。model_source はその出所か決まらないわけ。
+# watches_fable は、cam auto がそのコマンドの Fable の週枠を見るか（issue #43）。$7 に models_of_rows の行を渡す。
 usage_json() {
-    local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}"
-    local name st five seven r5 r7 at why fable rf email
+    local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}" models="${7:-}"
+    local name st five seven r5 r7 at why fable rf email model msrc watch
     while read -r name st five seven r5 r7 at why fable rf; do
         [[ -n "$name" ]] || continue
+        IFS=$'\t' read -r model msrc watch < <(awk -F'\t' -v n="$name" '$1 == n { print $2 "\t" $3 "\t" $4; exit }' <<<"$models") || true
         if [[ -d "$PROFILES/$name" ]]; then
             email=$(account_of "$PROFILES/$name/.claude.json")
         else
@@ -852,7 +855,7 @@ usage_json() {
         fi
         jq -n --arg name "$name" --arg email "$email" --arg st "$st" --arg reason "$(reason_of "$st" "$name" "$why")" --arg why "$why" \
             --arg five "$five" --arg seven "$seven" --arg r5 "$r5" --arg r7 "$r7" --arg at "$at" \
-            --arg fable "$fable" --arg rf "$rf" \
+            --arg fable "$fable" --arg rf "$rf" --arg model "${model:-}" --arg msrc "${msrc:-}" --arg watch "${watch:-1}" \
             'def num: if . == "" or . == "-" then null else tonumber end;
              def at: if . == "" or . == "0" then null else tonumber end;
              {name: $name, email: $email, status: $st,
@@ -860,7 +863,9 @@ usage_json() {
               as_of: ($at | at),
               five_hour: ($five | num), seven_day: ($seven | num),
               five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
-              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at)}'
+              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at),
+              model: (if $model == "" or $model == "-" then null else $model end),
+              model_source: (if $msrc == "" then null else $msrc end), watches_fable: ($watch != "0")}'
     done <<<"$rows" | jq -s --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
         --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "$(date +%s)" \
         'def names: split("\n") | map(select(. != ""));
@@ -891,7 +896,7 @@ next_text() {
 #   対象でないコマンドの API は呼び直さない。進み具合は auto_refresh が標準エラーに1行ずつ出す。
 #   更新を飛ばしたときと失敗したときも止めず、終了コードは 0 にする。
 cmd_usage() {
-    local rows mode best next_at targets a json=0 refresh=0
+    local rows models mode best next_at targets a json=0 refresh=0
     for a in "$@"; do
         case "$a" in
             --json) json=1 ;;
@@ -904,24 +909,27 @@ cmd_usage() {
         [[ -z "${CAM_TEST_USAGE:-}" ]] || die "CAM_TEST_USAGE と --refresh は一緒に使えません"
     fi
     rows=$(collect_usage)
-    read -r mode best next_at <<<"$(choose_of <<<"$rows")"
+    # 引数なしの cam auto が今のフォルダで起動するときのモデルで選ぶ（issue #43）
+    models=$(models_of_rows "$rows")
+    read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
     if [[ $json == 1 ]]; then
         targets=$(auto_refresh_targets <<<"$rows")
         if [[ $refresh == 0 ]]; then
-            usage_json "$rows" "$mode" "$best" "$next_at" "$targets"
+            usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "" "$models"
             return 0
         fi
         if [[ -n "$targets" ]]; then
-            usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "$targets" | jq -c .
+            usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "$targets" "$models" | jq -c .
             rows=$(auto_refresh "$rows" "$targets")
-            read -r mode best next_at <<<"$(choose_of <<<"$rows")"
+            read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
             targets=$(auto_refresh_targets <<<"$rows")
         fi
-        usage_json "$rows" "$mode" "$best" "$next_at" "$targets" | jq -c .
+        usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "" "$models" | jq -c .
         return 0
     fi
     [[ -n "$rows" ]] || die "コマンドがありません（cam add）"
     print_usage_rows <<<"$rows"
+    echo "モデル: $(model_text "$models")"
     case "$mode" in
         normal) echo "cam auto: $best" ;;
         fallback) echo "cam auto: ${best}（7日枠の保護枠を残せるコマンドが無いので、保護枠を使う）" ;;
@@ -930,41 +938,191 @@ cmd_usage() {
     esac
 }
 
-# claude に渡す引数で、起動するモデルが Fable かもしれなければ 0 を返す（issue #41）。
-# --model <値> か --model=<値> が sonnet・haiku・opus のどれかを含み、fable を含まないときだけ 1 を返す。
-# 別名（default など）は解決せず、Fable かもしれないものとして扱う。settings.json の model と ANTHROPIC_MODEL は見ない。
-fable_applies() {
-    local a model="" want=0
-    for a in "$@"; do
-        if [[ $want == 1 ]]; then model="$a"; want=0; continue; fi
+# ---- 起動するモデル（issue #43） ----
+# Fable の週枠を見るのは、起動するモデルが Fable のときだけにする。claude を起動する前に、Claude Code が使うモデルを
+# 次の順に決める。Claude Code 2.1.334 のバイナリ（起動時のモデルの決め方と --resume で戻すモデル）と、公式の文書
+# （code.claude.com/docs/en/model-config、settings）で確かめた。
+#   1. --model。default なら 5 から見る
+#   2. --resume <ID> で、--model も ANTHROPIC_MODEL・ANTHROPIC_DEFAULT_*_MODEL も無ければ、会話の最後の応答のモデル
+#   3. 環境変数 ANTHROPIC_MODEL
+#   4. settings の model（managed、組織の設定、.claude/settings.local.json、.claude/settings.json、ユーザーの順）。
+#      settings の env.ANTHROPIC_MODEL は model より先
+#   5. /model の保存。/model は settings.json に model を書き、アカウントにも保存する。
+#      手元の控えは <設定ディレクトリ>/cache/model-catalog/<組織の UUID>-<アカウントの UUID の sha256 の先頭12字>-cc.json で、
+#      .catalog.state の selection_source が user_setting のときの model が保存されたモデル
+#   6. 環境変数 ANTHROPIC_DEFAULT_MODEL、無ければ Claude Code の既定。文書に「No Fable model is the account-type default
+#      on any plan or provider」とあるので、既定は Fable ではない
+# 次のときは決めず、今までどおり Fable の週枠も見る。--agent・--settings・--setting-sources がある、settings に agent がある、
+# 再開する会話が決まらない（-c、ID の無い --resume）、組織の既定モデルがある、/model の保存の控えが無い。
+# /model の保存の控えは Claude Code が起動したときに更新されるので、別の機械で /model を変えた直後は古いことがある。
+MANAGED_SETTINGS="${CAM_TEST_MANAGED_SETTINGS:-/Library/Application Support/ClaudeCode/managed-settings.json}"
+
+# model_of_args [claude の引数...]。アカウントによらない部分を決め、「種類<TAB>モデル<TAB>出所」を1行出す。
+# 種類は fixed（決まった）、unknown（決まらない。モデルは -）、account（settings から見る）、default（/model の保存から見る）。
+model_of_args() {
+    local -a v=("$@")
+    local i=0 n=$# a model="" resume=0 id="" other="" f m
+    while ((i < n)); do
+        a=${v[i]}
         case "$a" in
-            --model) want=1 ;;
-            --model=*) model="${a#--model=}" ;;
+            --model) model=${v[i + 1]:-}; i=$((i + 1)) ;;
+            --model=*) model=${a#--model=} ;;
+            --resume | -r)
+                resume=1
+                if ((i + 1 < n)) && [[ "${v[i + 1]}" != -* ]]; then id=${v[i + 1]}; i=$((i + 1)); fi ;;
+            --resume=*) resume=1; id=${a#--resume=} ;;
+            -c | --continue) resume=1 ;;
+            --agent | --agent=* | --settings | --settings=* | --setting-sources | --setting-sources=*) other=${a%%=*} ;;
         esac
+        i=$((i + 1))
     done
-    model=$(tr '[:upper:]' '[:lower:]' <<<"$model")
-    case "$model" in
-        *fable*) return 0 ;;
-        *sonnet* | *haiku* | *opus*) return 1 ;;
-    esac
-    return 0
+    if [[ -n "$model" && "$(tr '[:upper:]' '[:lower:]' <<<"$model")" != default ]]; then
+        printf 'fixed\t%s\t--model\n' "$model"; return 0
+    fi
+    if [[ -n "$other" ]]; then
+        printf 'unknown\t-\t%s がある\n' "$other"; return 0
+    fi
+    # --model が無いときだけ、会話のモデルに戻す。ANTHROPIC_MODEL と ANTHROPIC_DEFAULT_*_MODEL があると戻さない
+    if [[ $resume == 1 && -z "$model" && -z "${ANTHROPIC_MODEL:-}${ANTHROPIC_DEFAULT_FABLE_MODEL:-}${ANTHROPIC_DEFAULT_OPUS_MODEL:-}${ANTHROPIC_DEFAULT_SONNET_MODEL:-}${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" ]]; then
+        [[ -n "$id" ]] || { printf 'unknown\t-\t再開する会話が決まらない\n'; return 0; }
+        f=""
+        for f in "$MASTER/projects"/*/"$id.jsonl"; do [[ -f "$f" ]] && break; f=""; done
+        [[ -n "$f" ]] || { printf 'unknown\t-\t再開する会話の記録が無い\n'; return 0; }
+        # 合成の応答（<synthetic>）と isMeta の応答は数えない。代わりのモデルで答えた応答は、頼んだモデル（inPlaceOfModel）を見る
+        m=$(grep -F '"type":"assistant"' "$f" | tail -n 200 | jq -r 'select(.type == "assistant" and .isMeta != true)
+              | (.inPlaceOfModel | strings) // (.message.model | strings) // empty | select(. != "<synthetic>")' 2>/dev/null | tail -n 1)
+        if [[ -n "$m" ]]; then printf 'fixed\t%s\t再開する会話\n' "$m"; return 0; fi
+    fi
+    [[ -n "$model" ]] && { printf 'default\t-\t--model default\n'; return 0; }
+    if [[ -n "${ANTHROPIC_MODEL:-}" ]]; then printf 'fixed\t%s\tANTHROPIC_MODEL\n' "$ANTHROPIC_MODEL"; return 0; fi
+    printf 'account\t-\t-\n'
 }
 
-# 7日枠の保護枠を残す方式で選んだコマンドを、何も表示せずに起動する。
-# 保護枠を使うときは1行だけ知らせる。全コマンドが上限なら起動しない。
+# model_of_account <設定ディレクトリ> <.claude.json> <model_of_args の1行>。「モデル<TAB>出所」を出す。決まらなければモデルは -
+model_of_account() {
+    local dir="$1" json="$2" kind model src f label label_model="" m a e ag org acct scope cat st
+    IFS=$'\t' read -r kind model src <<<"$3"
+    case "$kind" in
+        fixed | unknown) printf '%s\t%s\n' "$model" "$src"; return 0 ;;
+    esac
+    if [[ "$kind" == account ]]; then
+        if [[ -f "$json" ]] && [[ "$(jq -r '.orgModelDefaultCache // null | if . == null then "" else "1" end' "$json" 2>/dev/null)" == 1 ]]; then
+            printf -- '-\t組織の既定モデルがある\n'; return 0
+        fi
+        # 先に効くものから順に見る。env.ANTHROPIC_MODEL はどのファイルのものでも model より先
+        model="" src="" e="" ag=""
+        for f in "$MANAGED_SETTINGS" "$dir/remote-settings.json" "$PWD/.claude/settings.local.json" \
+            "$PWD/.claude/settings.json" "$dir/settings.json"; do
+            [[ -f "$f" ]] || continue
+            case "$f" in
+                "$MANAGED_SETTINGS") label=managed-settings.json ;;
+                "$dir/remote-settings.json") label=組織の設定 ;;
+                "$dir/settings.json") label=settings.json ;;
+                *) label=".claude/${f##*/}" ;;
+            esac
+            IFS=$'\t' read -r m a st < <(jq -r 'if type == "object" then
+                [(.model | strings) // "", (.env | objects | .ANTHROPIC_MODEL | strings) // "", (if has("agent") then "1" else "" end)]
+                else ["", "", ""] end | @tsv' "$f" 2>/dev/null || true) || true
+            if [[ -n "${a:-}" && -z "$e" ]]; then e="$a"; src="$label の env"; fi
+            [[ -n "${st:-}" ]] && ag="$label"
+            if [[ -n "${m:-}" && -z "$model" ]]; then model="$m"; label_model="$label"; fi
+        done
+        if [[ -n "$e" ]]; then printf '%s\t%s\n' "$e" "$src"; return 0; fi
+        if [[ -n "$ag" ]]; then printf -- '-\t%s に agent がある\n' "$ag"; return 0; fi
+        if [[ -n "$model" ]]; then printf '%s\t%s\n' "$model" "$label_model"; return 0; fi
+    fi
+    # /model の保存（kind が account か default）
+    org=$(jq -r '.oauthAccount.organizationUuid // empty' "$json" 2>/dev/null || true)
+    acct=$(jq -r '.oauthAccount.accountUuid // empty' "$json" 2>/dev/null || true)
+    if [[ -z "$org" || -z "$acct" ]]; then printf -- '-\tアカウントの UUID が分からない\n'; return 0; fi
+    org=$(tr '[:upper:]' '[:lower:]' <<<"$org")
+    scope=$(printf %s "$(tr '[:upper:]' '[:lower:]' <<<"$acct")" | shasum -a 256 | cut -c1-12)
+    cat="$dir/cache/model-catalog/$org-$scope-cc.json"
+    [[ -f "$cat" ]] || { printf -- '-\t/model の保存の控えが無い\n'; return 0; }
+    st=$(jq -r '.catalog.state // {} | if ((.org_enforced_default_model | strings) // "" | length) > 0 then "enforced"
+                elif .selection_source == "user_setting" and ((.model | strings) // "") != "" then "pick\t" + .model
+                else "none" end' "$cat" 2>/dev/null || echo bad)
+    case "$st" in
+        pick$'\t'*) printf '%s\t/model の保存\n' "${st#pick$'\t'}"; return 0 ;;
+        enforced) printf -- '-\t組織が決めた既定モデルがある\n'; return 0 ;;
+        none) ;;
+        *) printf -- '-\t/model の保存の控えが読めない\n'; return 0 ;;
+    esac
+    if [[ -n "${ANTHROPIC_DEFAULT_MODEL:-}" ]]; then printf '%s\tANTHROPIC_DEFAULT_MODEL\n' "$ANTHROPIC_DEFAULT_MODEL"; return 0; fi
+    printf 'default\tClaude Code の既定\n'
+}
+
+# watches_fable <モデル>。Fable の週枠を見るなら 1、見ないなら 0 を出す。決まらない（-）と、知らない名前は 1
+watches_fable() {
+    local m v
+    m=$(tr '[:upper:]' '[:lower:]' <<<"$1"); m=${m%\[1m\]}
+    case "$m" in
+        opus | sonnet | haiku)
+            # 別名は ANTHROPIC_DEFAULT_<OPUS など>_MODEL で別のモデルに向けられる
+            v="ANTHROPIC_DEFAULT_$(tr '[:lower:]' '[:upper:]' <<<"$m")_MODEL"
+            if [[ -n "${!v:-}" ]]; then watches_fable "${!v}"; else echo 0; fi ;;
+        *fable*) echo 1 ;;
+        default | opusplan | *opus* | *sonnet* | *haiku*) echo 0 ;;
+        *) echo 1 ;;
+    esac
+}
+
+# models_of_rows <collect_usage の行> [claude の引数...]。コマンドごとに「名前<TAB>モデル<TAB>出所<TAB>Fable を見るか」を出す
+models_of_rows() {
+    local rows="$1" common name rest dir json line; shift
+    common=$(model_of_args "$@")
+    while read -r name rest; do
+        [[ -n "$name" ]] || continue
+        dir=$(config_dir_of "$name")
+        if [[ -d "$PROFILES/$name" ]]; then json="$PROFILES/$name/.claude.json"; else json="$MASTER_JSON"; fi
+        line=$(model_of_account "$dir" "$json" "$common")
+        printf '%s\t%s\t%s\n' "$name" "$line" "$(watches_fable "${line%%$'\t'*}")"
+    done <<<"$rows"
+}
+
+# mask_fable <collect_usage の行> <models_of_rows の行>。Fable の週枠を見ないコマンドの9・10列目を「- 0」にする。
+# choose_of と fallback_of には、これを通した行を渡す（表示には元の行を使う）
+mask_fable() {
+    awk 'NR == FNR { split($0, f, "\t"); if (f[4] == "0") off[f[1]] = 1; next }
+        { if (off[$1]) { $9 = "-"; $10 = 0 } print }' <(printf '%s\n' "$2") <(printf '%s\n' "$1") | awk 'NF'
+}
+
+# model_text <models_of_rows の行> [<名前>]。モデルの1行。名前を渡すとそのコマンドの分だけ
+model_text() {
+    local models="$1" only="${2:-}"
+    awk -F'\t' -v only="$only" '
+        function show(m, s) { return (m == "-" ? "決まらない" : m) "（" s "）" }
+        only != "" { if ($1 == only) print show($2, $3) "。" ($4 == "1" ? "Fable の週枠も見る" : "Fable の週枠は見ない"); next }
+        $1 != "" {
+            k = show($2, $3)
+            if (!(k in names)) { order[++n] = k; names[k] = $1 } else names[k] = names[k] "・" $1
+            if ($4 == "1") { w = w (w == "" ? "" : "・") $1; any = 1 } else none = 1
+        }
+        END {
+            if (only != "") exit
+            if (n == 1) { print k "。" (any ? "Fable の週枠も見る" : "Fable の週枠は見ない"); exit }
+            s = ""
+            for (i = 1; i <= n; i++) s = s (i > 1 ? "、" : "") names[order[i]] " は " order[i]
+            print s "。" (any ? "Fable の週枠を見るのは " w : "Fable の週枠は見ない")
+        }' <<<"$models"
+}
+
+# 7日枠の保護枠を残す方式で選んだコマンドを起動する。起動するモデルと出所を1行だけ標準エラーに出す（issue #43）。
+# 保護枠を使うときは、もう1行知らせる。全コマンドが上限なら起動しない。
+# 起動するモデルが Fable でないコマンドは、Fable の週枠を見ずに選ぶ（models_of_rows、mask_fable）。
 # 通常候補が無い（fallback か unknown）とき、トークンの期限切れで値の分からないコマンドがあれば、
 # cam refresh で1つずつ更新し、使用率を取り直してから選び直す（issue #29。auto_refresh）。
 cmd_auto() {
-    local rows mode best next_at targets fab=1
-    fable_applies "$@" || fab=0
+    local rows models mode best next_at targets
     rows=$(collect_usage)
     [[ -n "$rows" ]] || die "コマンドがありません（cam add）"
-    read -r mode best next_at <<<"$(choose_of "$fab" <<<"$rows")"
+    models=$(models_of_rows "$rows" "$@")
+    read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
     if [[ "$mode" == fallback || "$mode" == unknown ]]; then
         targets=$(auto_refresh_targets <<<"$rows")
         if [[ -n "$targets" ]]; then
             rows=$(auto_refresh "$rows" "$targets")
-            read -r mode best next_at <<<"$(choose_of "$fab" <<<"$rows")"
+            read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
         fi
     fi
     case "$mode" in
@@ -973,13 +1131,15 @@ cmd_auto() {
             echo "cam: 7日枠の保護枠を残せるコマンドが無いので、保護枠を使って $best で起動します" >&2 ;;
         none)
             echo "cam: 使えるコマンドがありません。$(next_text "$best" "$next_at")" >&2
+            echo "cam: モデル: $(model_text "$models")" >&2
             print_usage_rows <<<"$rows" >&2
             exit 1 ;;
         *)
-            best=$(fallback_of "$fab" <<<"$rows")
+            best=$(mask_fable "$rows" "$models" | fallback_of)
             echo "cam: 使えるアカウントが判定できないので $best で起動します" >&2
             print_usage_rows <<<"$rows" >&2 ;;
     esac
+    echo "cam: モデル: $(model_text "$models" "$best")" >&2
     exec "$BIN/$best" "$@"
 }
 
