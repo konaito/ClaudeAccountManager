@@ -82,6 +82,8 @@ printf '%s\n' '{"mcpServers":{},"autoUpdates":false,"preferredNotifChannel":"ter
 printf '%s\n' '{"numStartups":1,"userID":"u-ceo","machineID":"m-ceo","oauthAccount":{"emailAddress":"ceo@example.com"},"theme":"light"}' >"$P/ceo/.claude.json"
 printf '%s\n' '{"numStartups":2,"userID":"u-cto","oauthAccount":{"emailAddress":"cto@example.com"},"githubRepoPaths":{"o/r":["/w/r2"],"o/s":["/w/s"]}}' >"$P/cto/.claude.json"
 printf '%s\n' '{"numStartups":3,"userID":"u-coo","oauthAccount":{"emailAddress":"coo@example.com"}}' >"$P/coo/.claude.json"
+# cam add の同期で書いた控えを消し、この版の cam を入れて初めての同期（控えが無い）にする
+rm -f "$HOME/.cam/shared-config.json" "$HOME/.cam/model-pin"
 sync ceo
 
 # 1. 初めての同期で、どこかにある値が全部に入る
@@ -116,10 +118,17 @@ edit "$HOME/.claude.json" '.preferredNotifChannel = "auto_off"'
 sync coo
 check_all "大元で変えた /config の項目が全部に入る" '.preferredNotifChannel' '"auto_off"'
 edit "$P/ceo/.claude.json" '.autoUpdates = true'
-edit "$P/coo/.claude.json" '.autoUpdates = false | .verbose = true'
+sync coo
+check_all "false から true への変更も入る" '.autoUpdates' 'true'
+edit "$P/ceo/.claude.json" '.preferredNotifChannel = "iterm2"'
+edit "$P/coo/.claude.json" '.preferredNotifChannel = "terminal_bell" | .verbose = true'
 sync cto
-check_all "2つで変えたときは後から変えたほうが勝つ" '.autoUpdates' 'false'
+check_all "2つで変えたときは後から変えたほうが勝つ" '.preferredNotifChannel' '"terminal_bell"'
 check_all "別の項目の変更も入る" '.verbose' 'true'
+edit "$P/coo/.claude.json" '.diffTool = "terminal"'
+edit "$P/ceo/.claude.json" '.diffTool = "vscode"'
+sync cto
+check_all "ファイルの並びによらず、後から変えたほうが勝つ" '.diffTool' '"vscode"'
 
 # 5. 既定に戻した（Claude Code は既定と同じ値をファイルから消す）ときも、全部で消える
 edit "$P/ceo/.claude.json" 'del(.theme)'
@@ -141,13 +150,13 @@ sync cto
 check_all "足した githubRepoPaths が全部に入る" '.githubRepoPaths["o/t"]' '["/w/t"]'
 check_all "足した外部 include の承認が全部に入る" '.projects["/w/ext"].hasClaudeMdExternalIncludesApproved' 'true'
 
-# 8. 新しく加わったプロファイルは、自分の値で全部を上書きしない
-"$CAM" add cfo --no-login >/dev/null 2>&1
+# 8. 新しく加わったプロファイル（控えに無い）は、自分の値で全部を上書きしない
+mkdir -p "$P/cfo"
 printf '%s\n' '{"preferredNotifChannel":"notifications_disabled","oauthAccount":{"emailAddress":"cfo@example.com"}}' >"$P/cfo/.claude.json"
 sleep 0.02
 sync cfo
-check "新しいプロファイルに共通の値が入る" '.preferredNotifChannel' "$P/cfo/.claude.json" '"auto_off"'
-check_all "新しいプロファイルの値でほかを上書きしない" '.preferredNotifChannel' '"auto_off"'
+check "新しいプロファイルに共通の値が入る" '.preferredNotifChannel' "$P/cfo/.claude.json" '"terminal_bell"'
+check_all "新しいプロファイルの値でほかを上書きしない" '.preferredNotifChannel' '"terminal_bell"'
 
 # 9. /model: settings.json の model があれば、それを全部が使うので触らない
 sync ceo

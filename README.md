@@ -7,12 +7,15 @@ https://code.claude.com/docs/en/authentication
 
 ## 何が分かれて何が共通か
 
+cam は、どのアカウントのトークンを使うか（ログインと使用量の枠）以外を、全プロファイルと既定の `claude`（`~/.claude.json`）で共通にします（#45）。
+
 アカウントごとに分かれるもの:
 
-- ログイン（macOS の Keychain の項目は `CLAUDE_CONFIG_DIR` ごとに別になる）
-- `.claude.json`（ログイン中のアカウント情報を含む）と、その控えの `backups`
+- ログイン（macOS の Keychain の項目は `CLAUDE_CONFIG_DIR` ごとに別になる）と使用量の枠
+- MCP サーバーの OAuth のログイン（下の「MCP のログインを分けたままにする理由」）と、その認証状態（`mcp-needs-auth-cache.json`）
+- `.claude.json` のうち、下の「共通にする `.claude.json` の項目」に無いもの。ログイン中のアカウント情報（`oauthAccount`）、`userID`、`machineID`、利用の記録（`numStartups`、`skillUsage`、`tipsHistory` などの tips 系、`cached*` など）がここに入ります
+- `.claude.json` の控えの `backups`
 - 組織ごとの値（`policy-limits.json`、`remote-settings.json`）
-- MCP の認証状態（`mcp-needs-auth-cache.json`）
 - Claude Code が設定ディレクトリに作る lock（`*.lock` と `*.lock.*`。`.oauth_refresh.lock` とその `.owner`、`mcp-refresh-*.lock`、`computer-use.lock`、`server.lock` など）
 
 lock は Claude Code が作っては消すので、リンクで共有できません。`.oauth_refresh.lock` がリンクだと、Claude Code はトークン更新の lock を外せず（`ENOTDIR`）、約8時間でアクセストークンが切れて `/login` を求めます。`cam sync` は、前の版の cam がこれらの名前で張ったリンク（`~/.claude` を指すもの）を消します。実体のファイルやフォルダは消しません。
@@ -43,6 +46,72 @@ MCP を消すときは `~/.claude.json` から消します（`env -u CLAUDE_CONF
 動いているセッションは、起動したときに読んだ設定のままです。同期した内容は、そのアカウントを次に起動したときに使われます。同時に起動した cam が `~/.claude.json` を書き合わないよう、同期は `~/.cam/.sync.lock` で1つずつにします。1分より古いロックは、止まった cam の残りとして消します。
 
 `cam sync` は、大元と全プロファイルの `.claude.json` を jq で1回だけ読み、写す必要があるファイルだけを書きます。何も変わっていなければ、どのファイルも書きません。読めないファイルがあるときは、1つずつ読んで同期します。
+
+### 共通にする `.claude.json` の項目
+
+次のものは、`cam sync` のたびに `~/.claude.json` と、ログイン済みの全プロファイルの `.claude.json` でそろえます（#45）。
+
+- `/config` の項目のうち、下の許可リストにあるもの
+- フォルダごとのローカル MCP（`projects[パス].mcpServers`。`claude mcp add` の既定の `--scope local` が書く先）
+- `githubRepoPaths`
+- フォルダごとの CLAUDE.md の外部 include の承認（`projects[パス].hasClaudeMdExternalIncludesApproved`）
+
+`/config` の項目の許可リストは、Claude Code 2.1.334 のバイナリにある、ユーザーが変えられるグローバル設定のキーの一覧（`claude config set -g` が受け付けるもの）から作りました。一覧から、利用の記録（`tipsHistory`、`hasUsedBackslashReturn`、`remoteDialogSeen`、`lspRecommendationIgnoredCount`、`hasCompletedClaudeInChromeOnboarding`、`shiftEnterKeyBindingInstalled`）、入れ方の記録（`installMethod`、`autoUpdatesProtectedForNative`）、認証にかかわるもの（`apiKeyHelper`、`env`）を除いています。許可リストに無いキーは写しません。
+
+`autoUpdates`、`theme`、`verbose`、`preferredNotifChannel`、`editorMode`、`autoCompactEnabled`、`autoScrollEnabled`、`showTurnDuration`、`externalEditorContext`、`showMessageTimestamps`、`diffTool`、`todoFeatureEnabled`、`showExpandedTodos`、`briefTranscript`、`diffSidebarOpen`、`messageIdleNotifThresholdMs`、`autoConnectIde`、`autoInstallIdeExtension`、`fileCheckpointingEnabled`、`terminalProgressBarEnabled`、`showStatusInTerminalTab`、`taskCompleteNotifEnabled`、`inputNeededNotifEnabled`、`agentPushNotifEnabled`、`respectGitignore`、`claudeInChromeDefaultEnabled`、`lspRecommendationDisabled`、`lspRecommendationNeverPlugins`、`copyFullResponse`、`copyOnSelect`、`leftArrowOpensAgents`、`defaultToAgentsView`、`prStatusFooterEnabled`、`remoteControlAtStartup`、`autoUploadSessions`、`autoAddRemoteControlDaemonWorker`、`workflowSizeGuideline`
+
+2.1.334 の `/config` は、`theme`、`preferredNotifChannel` などの多くの項目を `settings.json` に書きます。`settings.json` はリンクで共通なので、そちらはもともと全アカウントに効きます。`.claude.json` の同じ項目は、`settings.json` に無いときの代わりに読まれる古い置き場所です。cam は両方をそろえます。
+
+どのファイルで変えても全部に効くように、前の同期でそろえた値を `~/.cam/shared-config.json` に控えます。決め方は次のとおりです。
+
+- 控えにあるファイルのうち、項目の値が控えと違うものを「その項目を変えたファイル」とみなし、その値を全部に写します。既定に戻した項目（Claude Code は既定と同じ値をファイルから消します）も、消した状態を全部に写します
+- 2つ以上のファイルで同じ項目が別々の値に変わっていたら、変更時刻が新しいファイルの値を使います
+- 控えに無いファイル（新しく加わったプロファイル）の値は「変えたもの」とみなさず、共通の値で上書きします
+- 控えが無い初回は、どこかのファイルにある値を全部に入れます
+- `githubRepoPaths` は全ファイルの和にし、外部 include の承認は、どこかで承認したフォルダを全部で承認済みにします。どちらも、消したことは写しません
+- 書くときは一時ファイルに書いてから置き換えます。書く直前にファイルを読み直し、足りない差分だけを当てます
+- 共通の項目は、同期のロック（`~/.cam/.sync.lock`）を取れたときだけ書きます。読めない `.claude.json` があるときは、共通の項目の同期を飛ばします
+
+動いているセッションの Claude Code も `.claude.json` を書きます。Claude Code は自分のロックの中でファイルを読み直してから書くので、ふだんは cam の書いた値を古い値で戻しません。cam の書き込みと Claude Code の書き込みがちょうど重なると、片方の変更が消えることがあります。この重なりは、前の版からある MCP の同期と同じです。
+
+### /model と effort
+
+`/model` で選んだモデルは `settings.json` の `model` に入るので、`settings.json` のリンクで全アカウントに効きます。ただし `/model` で既定を選ぶと、Claude Code は `model` を消し、そのとき動いているアカウントの側の保存（`/model` の保存）も消します。ほかのアカウントの保存は残るので、ほかのアカウントでは、それぞれの `/model` の保存が効いてしまいます（下の「起動するモデルの決め方」の5）。
+
+そのため `cam sync` は、`settings.json` に `model` が無ければ、Claude Code の既定のモデルを `model` に書きます。既定のモデルは、Claude Code の公開カタログの控え（`cache/model-catalog/published-*.json`）の `global_default` の値です。書いた値は `~/.cam/model-pin` に控えます。
+
+- `model` が控えと同じなら cam が書いたものとして扱い、既定のモデルが変わったら新しい値に書き換えます
+- `model` が控えと違えば本人が選んだものなので、控えを消して、それからは触りません
+- 既定のモデルが分からないとき（カタログの控えが無い、読めない）は書きません
+- `settings.json` がリンク（dotfiles など）でも、リンクは残して指す先の実体を書きます
+
+`settings.json` の `model` に `"default"` を書く方法はとりませんでした。2.1.334 で試すと、`"default"` はそのまま `default` という名前のモデルとして扱われたためです。
+
+effort は、Claude Code 2.1.334 のバイナリで次の順に決まります（バイナリを読んだ範囲）。先に当たったものを使います。
+
+1. 環境変数 `CLAUDE_CODE_EFFORT_LEVEL`
+2. そのセッションの `/effort` と `--effort`
+3. settings の `modelSettings.<モデル>.effortLevel`
+4. ユーザー以外の settings（managed、プロジェクトなど）の `effortLevel`
+5. ユーザーの `settings.json` の `effortLevel`。2.1.334 では、古いモデル（`claude-opus-5`、`claude-fable-5-1` まで）にだけ効きます。`claude-opus-5-5` と `claude-fable-5-2` には効きません
+6. 組織の既定、モデルの既定（カタログの `default_effort`）、無ければ `high`
+
+`/effort` は、選んだ値を `settings.json` の `modelSettings.<モデル>.effortLevel` に書きます。`settings.json` はリンクで共通なので、effort はもともと全アカウントに効きます。アカウントの側の保存（`cache/model-catalog/*-cc.json` の `thinking_by_model`）は、2.1.334 のバイナリではスキーマに出てくるだけで、読むコードが見つかりませんでした。2026-12-03 に手元の会話の記録（`api-request` の `output_config.effort`）を数えると、直近10時間の Opus 5.5 の要求 1702 件のうち 1701 件が `high`、Fable 5.2 の要求 2705 件がすべて `xhigh` でした。どちらも `settings.json` の `modelSettings` の値と同じで、アカウントの側の保存（`medium`）とは違います。残りの1件（Opus 5.5 で `xhigh`）の理由は確かめていません。
+
+### MCP のログインを分けたままにする理由
+
+MCP サーバーの OAuth のログイン（Keychain の `Claude Code-credentials[-<設定ディレクトリの sha256 の先頭8字>]` の `mcpOAuth`）は、そろえません。
+
+- `mcpOAuth` は、アカウントのログイン（`claudeAiOauth`）と同じ Keychain の項目に入っています。cam が読んで直して書くあいだに Claude Code がログインのトークンを更新すると、更新後のトークンを古い値で上書きしてログインが切れます
+- 1つの MCP のトークンを複数のプロファイルで同時に使うと、プロファイルごとに別々に更新します。リフレッシュトークンを使うたびに入れ替え、使い回しを見つけると失効させるサーバーでは、トークンごと失効します
+
+そのため、MCP サーバーのログインは、プロファイルごとに1回ずつ要ります。
+
+### 同期されない起動のしかた
+
+- `--default` で作ったコマンドと、cam を通さない `claude` は `cam sync` を走らせません。`~/.claude.json` には、どれかのプロファイルを起動したときの同期で書きます
+- Specter の子は `cam auto` で起動するので、起動用コマンドの `cam sync` を通ります
+- ccn の子は、cam のプロファイルを選んだときに起動の前に `cam sync <名前>` を呼びます（5秒で打ち切り）。`--default` のコマンドを選んだときは呼びません
 
 ## 置き場所
 
@@ -112,7 +181,7 @@ cam remove ceo         # コマンドとプロファイルを消す
 2. `--resume <ID>` で、`--model` も `ANTHROPIC_MODEL`・`ANTHROPIC_DEFAULT_*_MODEL` も無いときは、その会話の最後の応答のモデルです。Claude Code は再開した会話のモデルに戻します。`cam re` もこの形で起動します
 3. 環境変数 `ANTHROPIC_MODEL`
 4. settings の `model`。managed、組織の設定、今のフォルダの `.claude/settings.local.json`、`.claude/settings.json`、ユーザーの `settings.json` の順に見ます。settings の `env.ANTHROPIC_MODEL` は `model` より先です
-5. `/model` の保存。`/model` は選んだモデルを `settings.json` の `model` に書き、アカウントの側にも保存します（文書は Enterprise の場合として書いています。手元の5アカウントでは、どれもアカウントの側の控えがありました）。既定（Opus 5.5 (default)）を選ぶと `settings.json` の `model` は消え、アカウントの側だけに残ります。cam は手元の控え `cache/model-catalog/<組織の UUID>-<アカウントの UUID の sha256 の先頭12字>-cc.json` の `.catalog.state` から、`selection_source` が `user_setting` のときの `model` を読みます。控えは Claude Code が起動したときに更新されるので、別の機械で `/model` を変えた直後は古いことがあります
+5. `/model` の保存。`/model` は選んだモデルを `settings.json` の `model` に書き、アカウントの側にも保存します（文書は Enterprise の場合として書いています。手元の5アカウントでは、どれもアカウントの側の控えがありました）。既定（Opus 5.5 (default)）を選ぶと `settings.json` の `model` は消え、アカウントの側だけに残ります。cam は手元の控え `cache/model-catalog/<組織の UUID>-<アカウントの UUID の sha256 の先頭12字>-cc.json` の `.catalog.state` から、`selection_source` が `user_setting` のときの `model` を読みます。控えは Claude Code が起動したときに更新されるので、別の機械で `/model` を変えた直後は古いことがあります。`cam sync` は、`settings.json` に `model` が無いと既定のモデルを書くので（「/model と effort」）、cam で起動していればここまで来ません
 6. 環境変数 `ANTHROPIC_DEFAULT_MODEL`、無ければ Claude Code の既定です。文書に「No Fable model is the account-type default on any plan or provider」とあるので、既定は Fable として扱いません
 
 決まったモデルの名前に fable が入るときと、知らない名前（`best` など）のときは、Fable の週枠を見ます。opus・sonnet・haiku・opusplan・default のときは見ません。`opus` などの別名は、`ANTHROPIC_DEFAULT_OPUS_MODEL` などがあればその値で判断します。
@@ -318,7 +387,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 ## 注意
 
 - API キーを使わない Claude Console のサインインは、保存先が `CLAUDE_CONFIG_DIR` の外にあるので、アカウントごとに分けられません（公式ドキュメントの記述）
-- リモートの MCP サーバーは、プロファイルごとにもう一度認証が要るかもしれません（未確認）
+- リモートの MCP サーバーの OAuth のログインは、プロファイルごとに要ります（「MCP のログインを分けたままにする理由」）
 - `cam remove` は Keychain の項目を消しません
 - MCP と信頼済みフォルダの同期の回帰テストは `tests/mcp_sync_test.sh` です。HOME を一時ディレクトリに替えて動かします
 - 起動時に信頼済みにする試験は `tests/trust_on_launch_test.sh` です。HOME を一時ディレクトリに替え、偽の claude を PATH の先頭に置いて動かします
@@ -329,6 +398,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - `cam usage --json --refresh` の試験は `tests/usage_refresh_test.sh` です。`tests/auto_refresh_test.sh` と同じ差し替えに加え、API を呼んだ回数を `CAM_TEST_API_LOG` で数えます
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
+- `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます
 - 起動用コマンドの前段（`cam trust` と `cam sync`）の時間は、`bench/launch_prefix.sh [回数] [比べる版]` で測ります。本物の設定を一時 HOME に写して、2つの版を交互に走らせます
 
 共通にするファイルの一覧は [ccd](https://github.com/Nael-Nathanael/ccd)（MIT）を参考にしました。
