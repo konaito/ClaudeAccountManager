@@ -17,13 +17,15 @@ bin="$(cd "$here" && swift build --show-bin-path)/CamBar"
 
 at() { date -j -f "%Y-%m-%d %H:%M:%S" "$1:00" +%s; }
 
-# scenario <名前> <今の時刻> : 標準入力の行（usage_row の形）で JSON を作って描く
+# scenario <名前> <今の時刻> [jq の式] : 標準入力の行（usage_row の形）で JSON を作って描く。
+# jq の式を渡すと、cam が出した JSON にその式を当ててから描く
 scenario() {
     local name="$1" now
     now=$(at "$2")
     cat >"$tmp/rows"
     HOME="$tmp/home" CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW="$now" "$cam" usage --json \
         | jq --argjson now "$now" '.fetched_at = $now | .accounts |= map(.email = "\(.name)@example.com")' \
+        | jq "${3:-.}" \
         >"$out/$name.json"
     echo "$name: $("$bin" --render "$out/$name.json" "$out/$name.png" "$now")"
 }
@@ -51,3 +53,23 @@ scenario normal "2026-11-28 14:00" <<EOF2
 agent ok 20.0 30.0 $(at "2026-11-28 15:00") $(at "2026-12-02 10:00") $(at "2026-11-28 14:00")
 coo notoken - - 0 0 0 expired
 EOF2
+
+# 2026-12-02 20:35 の状況（issue #32）。agent・cto・shared は 6:52 の控えでトークンが期限切れ。控えは5時間より古いので、
+# 5時間枠は「不明」になる。画面がついていれば、CamBar は cam usage --json --refresh でこの3つを更新する。
+# dev は、控えも無い期限切れの例として足してある。
+# expired は更新を始める前（画面が消えている間もこの表示）。refreshing は更新中の表示で、--refresh が1件目に出す JSON と
+# 同じく、refresh_targets を refreshing に写して作る。
+# ここでは --refresh を呼ばない。CAM_TEST_USAGE は使用率しか差し替えないので、更新まで進むと本物の Keychain と claude に触る
+# （cam も CAM_TEST_USAGE と --refresh の組み合わせを断る）。
+rows_1202() {
+    cat <<EOF
+agent cached 0 62.0 0 $(at "2026-12-05 10:00") $(at "2026-12-02 06:52") expired
+ceo ok 35.0 55.0 $(at "2026-12-02 23:00") $(at "2026-12-06 09:00") $(at "2026-12-02 20:35")
+coo ok 12.0 20.0 $(at "2026-12-03 00:30") $(at "2026-12-07 18:00") $(at "2026-12-02 20:35")
+cto cached 0 31.0 0 $(at "2026-12-06 21:00") $(at "2026-12-02 06:52") expired
+dev notoken - - 0 0 0 expired
+shared cached 0 44.0 0 $(at "2026-12-04 08:00") $(at "2026-12-02 06:52") expired
+EOF
+}
+rows_1202 | scenario expired "2026-12-02 20:35"
+rows_1202 | scenario refreshing "2026-12-02 20:35" '.refreshing = .refresh_targets'
