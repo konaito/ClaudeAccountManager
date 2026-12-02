@@ -1,5 +1,5 @@
 #!/bin/bash
-# CamBar（メニューバーのアプリ）が cam を呼ぶところの試験（issue #32）。
+# CamBar（メニューバーのアプリ）が cam を呼ぶところの試験（issue #32、#37）。
 # CamBar --poll は、メニューバーに何も出さず、アプリと同じ1回ぶんの読み取り（Cam.poll）を走らせる確かめ用の入口。
 # 画面の状態は --display on|off|asleep で渡すので、本物の画面は見ないし、消しもしない。
 # HOME を一時ディレクトリに替え、CAM_BIN でこのリポジトリの cam を指し、Keychain は CAM_TEST_KEYCHAIN、
@@ -206,5 +206,18 @@ env -u CAM_BIN "$BIN" --poll --display on >"$tmp/out" 2>"$tmp/err" </dev/null
 check "CAM_BIN なしの --poll: 断って終了コード 2、何も走らせない" "$? $(calls) $(wc -c <"$tmp/out" | tr -d ' ')" "2 0 0"
 env -u CAM_TEST_KEYCHAIN "$BIN" --poll --display on >"$tmp/out" 2>"$tmp/err" </dev/null
 check "CAM_TEST_KEYCHAIN なしの --poll: 断って終了コード 2、何も走らせない" "$? $(calls) $(wc -c <"$tmp/out" | tr -d ' ')" "2 0 0"
+
+# 9. bb の claude が動いていても、期限切れなら cam が更新する（issue #37）。CamBar の Swift は変えていない。
+#    ログ（標準エラー）の行に、動いていた数が「claude が N 個動いていた」と時刻つきで残る
+scene
+printf '%s\n' \
+    "111 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb TERM=x" \
+    "112 claude --resume PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb" >"$CAM_TEST_PS"
+poll on
+check "動いている claude: bb を1回更新し、取り直した値を受け取る" \
+    "$(calls) $(called)$(out_line 2)" "1 bb usage best=bb refreshing= targets= accounts=aa:ok:95,bb:ok:10"
+check "動いている claude: ログの行に動いていた数を時刻つきで残す" \
+    "$(err_lines "${STAMP}cam: .*cam refresh bb.*更新した（期限 .* まで。claude が 2 個動いていた）$")" "1"
+check "動いている claude: 「個動いていた」で引けるのはその1行だけ" "$(err_lines '個動いていた')" "1"
 
 exit $fail

@@ -1,5 +1,5 @@
 #!/bin/bash
-# cam usage --json --refresh（メニューバーの CamBar 用の入口）の試験（issue #32）。
+# cam usage --json --refresh（メニューバーの CamBar 用の入口）の試験（issue #32、#37）。
 # HOME を一時ディレクトリに替え、Keychain は CAM_TEST_KEYCHAIN、API は CAM_TEST_API（アカウントごとのファイル）、
 # 動いている claude の一覧は CAM_TEST_PS で差し替える。API を呼んだ回数は CAM_TEST_API_LOG で数える。
 # claude は、Keychain の代わりのファイルの expiresAt を延ばす偽物を PATH の先頭に置く。
@@ -201,13 +201,68 @@ run usage --json --refresh
 check "10分以内: 走らせず、飛ばした理由を出す" "$(calls) $(err_lines '^cam: .*cam refresh bb.*飛ばした.*10分')" "0 1"
 check "10分以内: 2件出し、bb は元のまま" "$(docs) $(acct 1 bb)" '2 ["notoken",null]'
 
-# 8. そのコマンドの claude が動いていれば refresh_one が飛ばす
+# 8. そのコマンドの claude が動いていても、期限切れなら更新する（issue #37）。
+#    aa は期限内で 5h 95%。bb は期限切れで、控えは5時間より古く、bb の claude が3つ動いている。
+#    更新の後、bb は対象（refresh_targets）から消え、候補に入って best になる
+# running_bb : bb の claude を3つ、aa の claude を1つ置く
+running_bb() {
+    printf '%s\n' \
+        "111 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb TERM=x" \
+        "112 claude --resume PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb" \
+        "113 claude -p x CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb" \
+        "211 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/aa" >"$CAM_TEST_PS"
+}
 setup aa bb
 key aa $((NOW + 3600)); api aa 95.0
 key bb $((NOW - 60)); api bb 10.0
-printf '%s\n' "111 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb TERM=x" >"$CAM_TEST_PS"
+cache bb $((NOW - 6 * 3600))
+running_bb
 run usage --json --refresh
-check "動いている claude: 走らせず、飛ばした理由を出す" "$(calls) $(err_lines '^cam: .*cam refresh bb.*飛ばした.*動いている')" "0 1"
+check "動いている claude と古い控え: 1件目の bb は控えの値で、更新の対象" \
+    "$(acct 0 bb) $(doc 0 '[.best, .choice, .refresh_targets, .refreshing]')" '["cached",30] ["aa","fallback",["bb"],["bb"]]'
+check "動いている claude と古い控え: bb を1回だけ更新する" "$(calls) $(called)" "1 bb "
+check "動いている claude と古い控え: 更新の行に動いていた数を残す" \
+    "$(err_lines '^cam: .*cam refresh bb.*更新した（期限 .* まで。claude が 3 個動いていた）$')" "1"
+check "動いている claude と古い控え: 2件目の bb は取り直した値で、対象から消える" \
+    "$(acct 1 bb) $(doc 1 '[.refresh_targets, .refreshing]')" '["ok",10] [[],[]]'
+check "動いている claude と古い控え: 2件目で bb が候補に入り、best になる" "$(doc 1 '[.best, .choice]')" '["bb","normal"]'
+check "動いている claude と古い控え: API は aa も bb も1回だけ呼ぶ" "$(api_calls)" "aa:1 bb:1 "
+check "動いている claude と古い控え: 終了コード 0" "$(rc)" "0"
+
+#    控えが無いときも同じ
+setup aa bb
+key aa $((NOW + 3600)); api aa 95.0
+key bb $((NOW - 60)); api bb 10.0
+running_bb
+run usage --json --refresh
+check "動いている claude と控えなし: 更新して取り直し、best になる" \
+    "$(calls) $(acct 0 bb) $(acct 1 bb) $(doc 1 '[.best, .choice, .refresh_targets]')" '1 ["notoken",null] ["ok",10] ["bb","normal",[]]'
+
+#    claude が動いていて期限切れでも、ロックがあれば飛ばす。bb は元のまま対象に残る
+setup aa bb
+key aa $((NOW + 3600)); api aa 95.0
+key bb $((NOW - 60)); api bb 10.0
+cache bb $((NOW - 6 * 3600))
+running_bb
+mkdir "$HOME/.cam/profiles/bb/.oauth_refresh.lock"
+run usage --json --refresh
+check "動いている claude とロック: 走らせず、ロックの理由を出す" "$(calls) $(err_lines '^cam: .*cam refresh bb.*飛ばした.*ロック')" "0 1"
+check "動いている claude とロック: 2件目の bb は元のまま、対象に残る" "$(acct 1 bb) $(doc 1 '[.best, .refresh_targets]')" '["cached",30] ["aa",["bb"]]'
+
+#    期限の前（期限まで5分以内）のコマンドは、値が分からなくても対象にしない。
+#    cam refresh が「期限の前で claude が動いていれば飛ばす」を決める場面は、この入口からは届かない。
+#    届いていれば、claude が動いていないときは更新が走り、動いているときは飛ばした行が stderr に出る
+setup aa bb
+key aa $((NOW + 3600)); api aa 95.0
+key bb $((NOW + 240)); api bb 429
+cache bb $((NOW - 6 * 3600))
+run usage --json --refresh
+check "期限の前（claude なし）: 対象にせず、更新を走らせない" "$(calls) $(docs) $(doc 0 '[.refresh_targets, .refreshing]')" '0 1 [[],[]]'
+check "期限の前（claude なし）: stderr に何も出さない" "$(wc -c <"$tmp/err" | tr -d ' ')" "0"
+running_bb
+run usage --json --refresh
+check "期限の前（claude あり）: 対象にせず、更新を走らせない" "$(calls) $(docs) $(doc 0 '[.refresh_targets, .refreshing]')" '0 1 [[],[]]'
+check "期限の前（claude あり）: stderr に何も出さない" "$(wc -c <"$tmp/err" | tr -d ' ')" "0"
 
 # 9. refresh token の期限切れは refresh_one が飛ばす
 setup aa bb
