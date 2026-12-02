@@ -1,5 +1,5 @@
 #!/bin/bash
-# cam auto が期限切れのアカウントを cam refresh で更新してから選ぶことの試験（issue #29）。
+# cam auto が期限切れのアカウントを cam refresh で更新してから選ぶことの試験（issue #29、#37）。
 # HOME を一時ディレクトリに替え、Keychain は CAM_TEST_KEYCHAIN、API は CAM_TEST_API（アカウントごとのファイル）、
 # 動いている claude の一覧は CAM_TEST_PS で差し替える。claude は、Keychain の代わりのファイルの expiresAt を
 # 延ばす偽物を PATH の先頭に置く。~/.cam/bin のコマンドは、名前と引数と標準入力を出すだけの偽物にする。
@@ -201,5 +201,57 @@ guard
 "$CAM" usage >/dev/null 2>&1
 "$CAM" usage --json >/dev/null 2>&1
 check "cam usage では更新しない" "$(calls)" "0"
+
+# 12. そのコマンドの claude が動いていても、期限切れなら更新してから選ぶ（issue #37）。
+#     bb は期限切れで、控えは5時間より古く、bb の claude が2つ動いている
+# running_bb : bb の claude を2つ、aa の claude を1つ置く
+running_bb() {
+    printf '%s\n' \
+        "111 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb TERM=x" \
+        "112 claude --resume PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/bb" \
+        "211 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/aa" >"$CAM_TEST_PS"
+}
+#     unknown のとき: aa は 429 で値が分からない
+setup aa bb
+key aa $((NOW + 3600)); api aa 429
+key bb $((NOW - 60)); api bb 10.0
+cache bb $((NOW - 6 * 3600))
+running_bb
+run_auto
+check "動いている claude（unknown）: 期限切れの bb を1回更新する" "$(calls) $(called)" "1 bb "
+check "動いている claude（unknown）: 更新の行に動いていた数を残す" \
+    "$(err_lines '^cam: .*cam refresh bb.*更新した（期限 .* まで。claude が 2 個動いていた）$')" "1"
+check "動いている claude（unknown）: 更新した bb を選ぶ" "$(launched) $(err_lines '判定できない')" "launched bb -p x 0"
+#     fallback のとき: aa は 5h 95% で保護枠を使う候補だけ
+setup aa bb
+key aa $((NOW + 3600)); api aa 95.0
+key bb $((NOW - 60)); api bb 10.0
+cache bb $((NOW - 6 * 3600))
+running_bb
+run_auto
+check "動いている claude（fallback）: 更新した bb を選ぶ" "$(calls) $(called)$(launched) $(err_lines '保護枠を使って')" "1 bb launched bb -p x 0"
+#     claude が動いていて期限切れでも、ロックがあれば飛ばす
+setup aa bb
+key aa $((NOW + 3600)); api aa 95.0
+key bb $((NOW - 60)); api bb 10.0
+cache bb $((NOW - 6 * 3600))
+running_bb
+mkdir "$HOME/.cam/profiles/bb.lock"
+run_auto
+check "動いている claude とロック: 走らせず、ロックの理由を出して aa を起動する" \
+    "$(calls) $(err_lines '^cam: .*cam refresh bb.*飛ばした.*ロック') $(launched)" "0 1 launched aa -p x"
+
+# 13. 期限の前（期限まで5分以内）のコマンドは、値が分からなくても対象にしない（issue #37）。
+#     cam refresh が「期限の前で claude が動いていれば飛ばす」を決める場面は、cam auto からは届かない。
+#     届いていれば、claude が動いていないときは更新が走り、動いているときは cam refresh の行が stderr に出る
+setup aa bb
+key aa $((NOW + 3600)); api aa 429
+key bb $((NOW + 240)); api bb 429
+cache bb $((NOW - 6 * 3600))
+run_auto
+check "期限の前（claude なし）: 更新を走らせない" "$(calls) $(err_lines 'cam refresh')" "0 0"
+running_bb
+run_auto
+check "期限の前（claude あり）: 更新を走らせない" "$(calls) $(err_lines 'cam refresh')" "0 0"
 
 exit $fail

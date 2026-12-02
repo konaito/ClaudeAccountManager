@@ -935,6 +935,7 @@ cmd_auto() {
 # /usage は -p ではモデルに聞かずに答えるローカルのコマンドで、推論を呼ばない（#23 の shared の実測で num_turns 0、費用 0）。
 # 本体は使用量を取りに行く前に更新を待ち、保存してから終わる。外から打ち切ると、更新を送ったのに保存しないまま
 # 終わることがあるので、打ち切りは付けない。
+# そのコマンドの claude が動いていても、期限を過ぎていれば走らせる（issue #37。refresh_one の中に理由を書いた）。
 REFRESH_AT="$CAM_HOME/refresh-at"     # コマンドごとに、最後に試した時刻（epoch 秒）
 REFRESH_LOG="$CAM_HOME/refresh-log"   # コマンドごとに、最後に走らせたときの debug ログと出力
 REFRESH_INTERVAL=600                  # 同じコマンドは10分に1回まで（失敗も数える）
@@ -961,7 +962,8 @@ claude_procs() {
 # その設定ディレクトリで動いている claude の pid を空白区切りで出す。
 # ps eww の行は引数と環境変数をつないだ文字なので、「 CLAUDE_CONFIG_DIR=<ディレクトリ> 」の並びで探す。
 # ~/.claude のコマンドは、CLAUDE_CONFIG_DIR=/… を持たない claude と、~/.claude を指す claude を数える。
-# 引数に同じ並びの文字を含む claude も数えるが、走らせない側に倒れるだけなので見分けない。
+# 引数に同じ並びの文字を含む claude も数える。期限の前では走らせない側に倒れ、期限切れでは
+# 結果の行に出す数が多くなるだけなので、見分けない。
 running_pids_of() {
     local dir="$1" pid rest line found=""
     while read -r pid rest; do
@@ -977,8 +979,8 @@ running_pids_of() {
 
 # 1コマンドぶんを更新する。結果を「名前 結果」の1行で出す。失敗なら 1 を返す（飛ばしたときは 0）。
 refresh_one() {
-    local name="$1" dir oauth exp rexp now at pids lock rc after_oauth after_exp log work v
-    local -a cmd=(env) vars=()
+    local name="$1" dir oauth exp rexp now at pids lock rc after_oauth after_exp log work v with=""
+    local -a cmd=(env) vars=() running=()
     now=$(date +%s)
     dir=$(config_dir_of "$name")
     oauth=$(oauth_of "$name")
@@ -1005,10 +1007,25 @@ refresh_one() {
         printf '%-10s 飛ばした: %s に試したばかり（10分に1回まで）\n' "$name" "$(date -r "$at" '+%H:%M')"
         return 0
     fi
+    # そのコマンドの claude が動いているとき（issue #37）。
+    # 期限の前（REFRESH_MARGIN 前から期限まで）は、動いている claude が自分で更新しうるので飛ばす。
+    # 期限を過ぎても延びていなければ、動いている claude は開いたまま何も送っていない。期限切れで控えの古いコマンドは
+    # cam auto の候補に出ないので、本人がそのコマンドで何か送ることも無く、待っても更新されない。このときは走らせる。
+    # 更新は本体が自分のロックの下で行い、開いているセッションは次に使うときに Keychain を読み直して新しい組を使う
+    # （#19 でコードを読んだ結果。claude が動いている状態での更新は、本物では試していない）。
+    # 期限切れの決め方は usage_of と token_valid に合わせ、expiresAt が今以下なら期限切れにする。ずれると、
+    # auto_refresh_targets が対象にしたコマンドをここで飛ばす回が出る。
+    # 走らせたときは、結果の行に動いていた数を「claude が N 個動いていた」と残す。メニューバーのログ
+    # （~/Library/Logs/cam-menubar.err.log）を「個動いていた」で引くと、動いている claude がいて走らせた回が分かる。
     pids=$(running_pids_of "$dir")
     if [[ -n "$pids" ]]; then
-        printf '%-10s 飛ばした: %s の claude が動いている（pid %s）。動いている claude が自分で更新する\n' "$name" "$name" "$pids"
-        return 0
+        if (( exp > now )); then
+            printf '%-10s 飛ばした: 期限（%s）の前で、%s の claude が動いている（pid %s）。期限までは動いている claude が自分で更新しうる。期限を過ぎたら、動いていても更新する\n' \
+                "$name" "$(date -r "$exp" '+%-m/%-d %H:%M')" "$name" "$pids"
+            return 0
+        fi
+        read -ra running <<<"$pids"
+        with="。claude が ${#running[@]} 個動いていた"
     fi
     for lock in "$dir/.oauth_refresh.lock" "$dir.lock"; do
         if [[ -e "$lock" || -L "$lock" ]]; then
@@ -1050,15 +1067,15 @@ refresh_one() {
 
     after_oauth=$(oauth_of "$name")
     if [[ -z "$after_oauth" ]]; then
-        printf '%-10s 資格情報が空になった。%s を起動して /login する（ログ: %s）\n' "$name" "$name" "$log"
+        printf '%-10s 資格情報が空になった。%s を起動して /login する（ログ: %s%s）\n' "$name" "$name" "$log" "$with"
         return 1
     fi
     after_exp=$(jq -r '.expiresAt | numbers | . / 1000 | floor' <<<"$after_oauth" 2>/dev/null)
     if [[ -n "$after_exp" ]] && (( after_exp > ${exp:-0} && after_exp > now )); then
-        printf '%-10s 更新した（期限 %s まで）\n' "$name" "$(date -r "$after_exp" '+%-m/%-d %H:%M')"
+        printf '%-10s 更新した（期限 %s まで%s）\n' "$name" "$(date -r "$after_exp" '+%-m/%-d %H:%M')" "$with"
         return 0
     fi
-    printf '%-10s 更新されなかった（終了コード %s。ログ: %s）。一度 %s を起動して確かめる\n' "$name" "$rc" "$log" "$name"
+    printf '%-10s 更新されなかった（終了コード %s。ログ: %s%s）。一度 %s を起動して確かめる\n' "$name" "$rc" "$log" "$with" "$name"
     return 1
 }
 

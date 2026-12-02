@@ -1,5 +1,5 @@
 #!/bin/bash
-# cam refresh の試験（issue #23）。HOME を一時ディレクトリに替え、Keychain は CAM_TEST_KEYCHAIN、
+# cam refresh の試験（issue #23、#37）。HOME を一時ディレクトリに替え、Keychain は CAM_TEST_KEYCHAIN、
 # 動いている claude の一覧は CAM_TEST_PS で差し替える。claude は、Keychain の代わりのファイルの expiresAt を
 # 延ばす偽物を PATH の先頭に置く。本物の claude・Keychain・API には触らない。
 # 走らせる前に、HOME が一時ディレクトリで、command -v claude が偽物を指すことを確かめ、違えば中断する。
@@ -102,6 +102,7 @@ key coo $((NOW - 60)) $((NOW + 86400))
 run coo
 check "1回だけ走らせる" "$(calls)" "1"
 check "成功の行" "$(out | grep -c '^coo  *更新した')" "1"
+check "claude が動いていなければ、成功の行に動いていた数を出さない" "$(out | grep -c '^coo  *更新した（期限 .* まで）$')" "1"
 check "終了コード 0" "$(rc)" "0"
 check "expiresAt が延びた" "$(( $(exp_of coo) > NOW + 7 * 3600 ))" "1"
 check "引数（--debug-file より前）" "$(sed '/^--debug-file$/,$d' "$CALLS/1/args")" "$EXPECTED_ARGS"
@@ -143,18 +144,85 @@ key coo $((NOW - 60)) $((NOW - 1))
 run coo
 check "refresh token の期限切れは走らせない" "$(calls) $(out | grep -c '^coo  *飛ばした.*/login')" "0 1"
 
-# 7. そのアカウントの claude が動いていたら走らせない。別のプロファイルや、引数の文字だけの一致では飛ばさない
+# 7. そのコマンドの claude が動いているとき（issue #37）。
+#    期限の前（5分前から期限まで）なら、動いている claude が自分で更新しうるので走らせない。
+#    期限を過ぎていれば走らせ、結果の行に動いていた数を「claude が N 個動いていた」と残す。
+#    別のプロファイルの claude と、引数の文字だけの一致は数えない。
+#    期限の前の試験は、期限を4分後に置く（NOW は先頭で1回取るだけなので、遅い実行でも期限切れに倒れない幅）
+# ps_coo : coo の claude を2つ、cto-old の claude を1つ、引数の文字だけが似ている ceo の claude を1つ置く
+ps_coo() {
+    printf '%s\n' \
+        "111 claude -p hello PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/coo TERM=x" \
+        "112 claude --resume PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/coo" \
+        "222 claude --resume CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/cto-old" \
+        "333 claude 文中の CLAUDE_CONFIG_DIR=<プロファイル> PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/ceo" >"$CAM_TEST_PS"
+}
+setup coo cto
+key coo $((NOW + 240)) $((NOW + 86400))
+ps_coo
+run coo
+check "期限の前: coo の claude が動いていれば走らせない" "$(calls) $(out | grep -c '^coo  *飛ばした: 期限.*の前.*動いている（pid 111 112）')" "0 1"
+check "期限の前: 飛ばしたときは終了コード 0 で、試した時刻を残さない" "$(rc) $([[ -e "$HOME/.cam/refresh-at/coo" ]] && echo left || echo none)" "0 none"
+check "期限の前: 飛ばした行に「個動いていた」は出ない" "$(out | grep -c '個動いていた')" "0"
+
 setup coo cto
 key coo $((NOW - 60)) $((NOW + 86400))
-key cto $((NOW - 60)) $((NOW + 86400))
-printf '%s\n' \
-    "111 claude -p hello PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/coo TERM=x" \
-    "222 claude --resume CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/cto-old" \
-    "333 claude 文中の CLAUDE_CONFIG_DIR=<プロファイル> PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/ceo" >"$CAM_TEST_PS"
+ps_coo
 run coo
-check "coo の claude が動いていれば走らせない" "$(calls) $(out | grep -c '^coo  *飛ばした.*動いている.*111')" "0 1"
+check "期限切れ: coo の claude が動いていても走らせる" "$(calls) $(cat "$CALLS/1/name" 2>/dev/null)" "1 coo"
+check "期限切れ: 成功の行に動いていた数を残す" "$(out | grep -c '^coo  *更新した（期限 .* まで。claude が 2 個動いていた）$')" "1"
+check "期限切れ: 終了コード 0 で、expiresAt が延びた" "$(rc) $(( $(exp_of coo) > NOW + 7 * 3600 ))" "0 1"
+
+setup coo
+key coo $NOW $((NOW + 86400))
+ps_coo
+run coo
+check "期限ちょうどは期限切れとして走らせる（cam usage の期限切れの決め方と同じ）" "$(calls) $(out | grep -c '^coo  *更新した.*個動いていた')" "1 1"
+
+setup coo cto
+key cto $((NOW + 240)) $((NOW + 86400))
+ps_coo
 run cto
-check "cto-old の claude では cto を飛ばさない" "$(calls) $(cat "$CALLS/1/name")" "1 cto"
+check "期限の前: cto-old の claude は cto に数えないので走らせる" "$(calls) $(cat "$CALLS/1/name" 2>/dev/null) $(out | grep -c '動いてい')" "1 cto 0"
+setup coo cto
+key cto $((NOW - 60)) $((NOW + 86400))
+ps_coo
+run cto
+check "期限切れ: cto の行に cto-old の claude の数は出ない" "$(calls) $(out | grep -c '^cto  *更新した（期限 .* まで）$')" "1 1"
+
+setup coo
+key coo $((NOW - 60)) $((NOW + 86400))
+ps_coo
+echo noop >"$tmp/mode"; echo 3 >"$tmp/exit"
+run coo
+check "期限切れ: 動いていて延びなければ、失敗の行に数を残す" "$(calls) $(out | grep -c '^coo  *更新されなかった（終了コード 3。.*claude が 2 個動いていた）') $(rc)" "1 1 1"
+
+setup coo
+key coo $((NOW - 60)) $((NOW + 86400))
+ps_coo
+echo clear >"$tmp/mode"
+run coo
+check "期限切れ: 動いていて資格情報が空になったら、その行に数を残す" "$(calls) $(out | grep -c '^coo  *資格情報が空になった。.*/login.*claude が 2 個動いていた') $(rc)" "1 1 1"
+
+setup coo
+key coo $((NOW - 60)) $((NOW + 86400))
+ps_coo
+mkdir "$HOME/.cam/profiles/coo/.oauth_refresh.lock"
+run coo
+check "期限切れ: claude が動いていても .oauth_refresh.lock があれば走らせない" "$(calls) $(out | grep -c '^coo  *飛ばした.*ロック.*\.oauth_refresh\.lock')" "0 1"
+setup coo
+key coo $((NOW - 60)) $((NOW + 86400))
+ps_coo
+mkdir "$HOME/.cam/profiles/coo.lock"
+run coo
+check "期限切れ: claude が動いていても <プロファイル>.lock があれば走らせない" "$(calls) $(out | grep -c '^coo  *飛ばした.*ロック.*profiles/coo\.lock')" "0 1"
+
+setup coo
+key coo $((NOW - 60)) $((NOW + 86400))
+ps_coo
+mkdir -p "$HOME/.cam/refresh-at"; echo $((NOW - 60)) >"$HOME/.cam/refresh-at/coo"
+run coo
+check "期限切れ: claude が動いていても10分以内に試していれば走らせない" "$(calls) $(out | grep -c '^coo  *飛ばした.*10分')" "0 1"
 
 # 8. ロックがあれば走らせない
 setup coo
@@ -200,16 +268,30 @@ key main $((NOW - 60)) $((NOW + 86400))
 mkdir "$HOME/.claude/.oauth_refresh.lock"
 run main
 check "~/.claude のロックで飛ばす" "$(calls)" "0"
+# ~/.claude のコマンドで動いている claude は、CLAUDE_CONFIG_DIR の無い claude と ~/.claude を指す claude（issue #37）
 setup '=main'
-key main $((NOW - 60)) $((NOW + 86400))
+key main $((NOW + 240)) $((NOW + 86400))
 printf '%s\n' "444 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/coo" >"$CAM_TEST_PS"
 run main
-check "プロファイルの claude では ~/.claude を飛ばさない" "$(calls)" "1"
+check "期限の前: プロファイルの claude は ~/.claude に数えないので走らせる" "$(calls) $(out | grep -c '動いてい')" "1 0"
+setup '=main'
+key main $((NOW + 240)) $((NOW + 86400))
+printf '%s\n' "555 claude PATH=/bin TERM=x" >"$CAM_TEST_PS"
+run main
+check "期限の前: CLAUDE_CONFIG_DIR の無い claude が動いていれば ~/.claude を飛ばす" "$(calls) $(out | grep -c '^main  *飛ばした: 期限.*の前.*動いている（pid 555）')" "0 1"
+setup '=main'
+key main $((NOW - 60)) $((NOW + 86400))
+printf '%s\n' "555 claude PATH=/bin TERM=x" "556 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.claude" \
+    "444 claude PATH=/bin CLAUDE_CONFIG_DIR=$HOME/.cam/profiles/coo" >"$CAM_TEST_PS"
+run main
+check "期限切れ: ~/.claude の claude が動いていても、CLAUDE_CONFIG_DIR を付けずに走らせる" "$(calls) $(grep -c '^CLAUDE_CONFIG_DIR=' "$CALLS/1/env" 2>/dev/null)" "1 0"
+check "期限切れ: ~/.claude の行に、プロファイルの claude を除いた数を残す" "$(out | grep -c '^main  *更新した（期限 .* まで。claude が 2 個動いていた）$')" "1"
 setup '=main'
 key main $((NOW - 60)) $((NOW + 86400))
 printf '%s\n' "555 claude PATH=/bin TERM=x" >"$CAM_TEST_PS"
+mkdir "$HOME/.claude/.oauth_refresh.lock"
 run main
-check "CLAUDE_CONFIG_DIR の無い claude が動いていれば ~/.claude を飛ばす" "$(calls) $(out | grep -c '動いている.*555')" "0 1"
+check "期限切れ: claude が動いていても ~/.claude のロックがあれば走らせない" "$(calls) $(out | grep -c '^main  *飛ばした.*ロック')" "0 1"
 
 # 13. 無いコマンドの名前は断る
 setup coo
