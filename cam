@@ -648,15 +648,22 @@ trust_cwd() {
 
 # 起動用コマンドの中身を出す。1行目のあとの説明の行で、cam が作ったものとその種類を見分ける
 launcher_text() {
+    launcher_text_v "$@"
+    printf '%s' "$LAUNCHER_TEXT"
+}
+
+# launcher_text が出す中身（最後の改行つき）を LAUNCHER_TEXT に入れる。
+# 起動のたびに upgrade_launchers が全部の起動用コマンドと比べるので、サブシェルを作らずに呼べるようにする（issue #47）
+LAUNCHER_TEXT=""
+launcher_text_v() {
     local name="$1" mode="$2"
-    # 起動のたびに upgrade_launchers が全部の起動用コマンドと比べるので、cat を起動しない printf で出す
     if [[ "$mode" == default ]]; then
-        printf '%s\n' '#!/bin/bash' \
+        printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.claude（既定のログイン）で起動する" \
             "\"$BIN/cam\" trust || true" \
             'exec claude "$@"'
     else
-        printf '%s\n' '#!/bin/bash' \
+        printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.cam/profiles/$name で起動する" \
             "\"$BIN/cam\" trust || true" \
             "\"$BIN/cam\" sync \"$name\" || true" \
@@ -676,7 +683,7 @@ write_launcher() {
 # 前の版の cam が作った起動用コマンドを、今の形に作り直す。cam が作ったもの（2行目の説明が cam の形）だけを見る。
 # 起動用コマンドは cam sync を呼ぶので、どれかのプロファイルを起動すると、次の起動から今の形で動く。
 upgrade_launchers() {
-    local f name mode line
+    local f name mode line cur
     for f in "$BIN"/*; do
         [[ -f "$f" && ! -L "$f" ]] || continue
         name=${f##*/}
@@ -688,7 +695,10 @@ upgrade_launchers() {
             "# cam: $name は ~/.cam/profiles/$name で起動する") mode=profile ;;
             *) continue ;;
         esac
-        [[ "$(<"$f")" == "$(launcher_text "$name" "$mode")" ]] && continue
+        # 中身を read で読む（$(<file) はサブシェルを作る）。$(...) と同じく、最後の改行を除いて比べる
+        IFS= read -r -d '' cur <"$f" 2>/dev/null || true
+        launcher_text_v "$name" "$mode"
+        [[ "${cur%"${cur##*[!$'\n']}"}" == "${LAUNCHER_TEXT%"${LAUNCHER_TEXT##*[!$'\n']}"}" ]] && continue
         write_launcher "$name" "$mode"
         echo "cam: 起動用コマンド $name を今の形に作り直しました" >&2
     done
