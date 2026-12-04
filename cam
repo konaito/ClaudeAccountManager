@@ -756,10 +756,10 @@ cmd_add() {
     fi
 }
 
+# まとめ読み（load_json_facts）してあれば、その値を使う
 account_of() {
-    local j="$1"
-    [[ -f "$j" ]] || { echo "未ログイン"; return; }
-    jq -r '.oauthAccount.emailAddress // "未ログイン"' "$j" 2>/dev/null || echo "?"
+    json_fact "$1"
+    printf '%s\n' "$FACT_EMAIL"
 }
 
 cmd_list() {
@@ -831,9 +831,12 @@ oauth_of() {
 usage_of() {
     local oauth tok exp res code body line
     oauth=$(oauth_of "$1")
-    tok=$(jq -r '.accessToken // empty' <<<"$oauth" 2>/dev/null)
+    # トークンと期限を1回の jq で読む（issue #47）。前の2回の読み方と同じく、読めなければどちらも空
+    tok="" exp=""
+    if [[ -n "$oauth" ]]; then
+        { IFS= read -r tok; IFS= read -r exp; } < <(jq -r '(.accessToken // "" | tostring), "\(.expiresAt | numbers | floor)"' <<<"$oauth" 2>/dev/null) || true
+    fi
     [[ -n "$tok" ]] || { echo "notoken - - 0 0 - - 0"; return 0; }
-    exp=$(jq -r '.expiresAt | numbers | floor' <<<"$oauth" 2>/dev/null)
     if [[ -n "$exp" ]] && (( exp / 1000 <= $(date +%s) )); then
         echo "notoken - - 0 0 expired - 0"
         return 0
@@ -1072,33 +1075,40 @@ print_usage_rows() {
 # $5 と $6 に、それぞれの名前を改行区切りで渡す。
 # model は cam auto が起動するときのモデルで、決まらなければ null。model_source はその出所か決まらないわけ。
 # watches_fable は、cam auto がそのコマンドの Fable の週枠を見るか（issue #43）。$7 に models_of_rows の行を渡す。
+# コマンドごとの値は US 区切りの1行にして、1回の jq でまとめて組み立てる（issue #47。前はコマンドごとに jq を起動していた）。
+# $8 に -c を渡すと1行で出す。値に改行や US を含むコマンドがあれば、jq が失敗する。
 usage_json() {
     local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}" models="${7:-}"
-    local name st five seven r5 r7 at why fable rf email model msrc watch
+    local name st five seven r5 r7 at why fable rf model msrc watch line
+    local -a fmt=()
+    [[ "${8:-}" == -c ]] && fmt=(-c)
+    load_json_facts "$rows"
     while read -r name st five seven r5 r7 at why fable rf; do
         [[ -n "$name" ]] || continue
-        IFS=$'\t' read -r model msrc watch < <(awk -F'\t' -v n="$name" '$1 == n { print $2 "\t" $3 "\t" $4; exit }' <<<"$models") || true
-        if [[ -d "$PROFILES/$name" ]]; then
-            email=$(account_of "$PROFILES/$name/.claude.json")
-        else
-            email=$(account_of "$MASTER_JSON")
+        model="" msrc="" watch=""
+        line=$'\n'"$models"$'\n'
+        if [[ "$line" == *$'\n'"$name"$'\t'* ]]; then
+            line=${line#*$'\n'"$name"$'\t'}
+            split_tab3 "${line%%$'\n'*}"
+            model=$T1 msrc=$T2 watch=$T3
         fi
-        jq -n --arg name "$name" --arg email "$email" --arg st "$st" --arg reason "$(reason_of "$st" "$name" "$why")" --arg why "$why" \
-            --arg five "$five" --arg seven "$seven" --arg r5 "$r5" --arg r7 "$r7" --arg at "$at" \
-            --arg fable "$fable" --arg rf "$rf" --arg model "${model:-}" --arg msrc "${msrc:-}" --arg watch "${watch:-1}" \
-            'def num: if . == "" or . == "-" then null else tonumber end;
-             def at: if . == "" or . == "0" then null else tonumber end;
-             {name: $name, email: $email, status: $st,
-              reason: (if $st == "ok" or ($st == "cached" and $why != "expired") then null else $reason end),
-              as_of: ($at | at),
-              five_hour: ($five | num), seven_day: ($seven | num),
-              five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
-              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at),
-              model: (if $model == "" or $model == "-" then null else $model end),
-              model_source: (if $msrc == "" then null else $msrc end), watches_fable: ($watch != "0")}'
-    done <<<"$rows" | jq -s --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
+        if [[ -d "$PROFILES/$name" ]]; then json_fact "$PROFILES/$name/.claude.json"; else json_fact "$MASTER_JSON"; fi
+        printf '%s\n' "$name$US$FACT_EMAIL$US$st$US$(reason_of "$st" "$name" "$why")$US$why$US$five$US$seven$US$r5$US$r7$US$at$US$fable$US$rf$US${model:-}$US${msrc:-}$US${watch:-1}"
+    done <<<"$rows" | jq -n -R ${fmt[@]+"${fmt[@]}"} --arg us "$US" --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
         --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "$(date +%s)" \
-        'def names: split("\n") | map(select(. != ""));
+        'def num: if . == "" or . == "-" then null else tonumber end;
+         def at: if . == "" or . == "0" then null else tonumber end;
+         [inputs | split($us) | if length != 15 then error("cam: usage_json の行の形が違う") else . end
+          | . as [$name, $email, $st, $reason, $why, $five, $seven, $r5, $r7, $at, $fable, $rf, $model, $msrc, $watch]
+          | {name: $name, email: $email, status: $st,
+             reason: (if $st == "ok" or ($st == "cached" and $why != "expired") then null else $reason end),
+             as_of: ($at | at),
+             five_hour: ($five | num), seven_day: ($seven | num),
+             five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
+             seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at),
+             model: (if $model == "" or $model == "-" then null else $model end),
+             model_source: (if $msrc == "" then null else $msrc end), watches_fable: ($watch != "0")}]
+        | def names: split("\n") | map(select(. != ""));
          {best: (if ($mode == "normal" or $mode == "fallback") and $best != "" then $best else null end),
           choice: $mode,
           next_available: (if $mode == "none" and $best != "-" and $best != ""
@@ -1139,6 +1149,8 @@ cmd_usage() {
         [[ -z "${CAM_TEST_USAGE:-}" ]] || die "CAM_TEST_USAGE と --refresh は一緒に使えません"
     fi
     rows=$(collect_usage)
+    # --json はメールにも .claude.json を使うので、モデルを決める前にまとめて読んでおく（issue #47）
+    [[ $json == 1 ]] && load_json_facts "$rows"
     # 引数なしの cam auto が今のフォルダで起動するときのモデルで選ぶ（issue #43）
     models=$(models_of_rows "$rows")
     read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
@@ -1149,12 +1161,14 @@ cmd_usage() {
             return 0
         fi
         if [[ -n "$targets" ]]; then
-            usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "$targets" "$models" | jq -c .
+            usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "$targets" "$models" -c
             rows=$(auto_refresh "$rows" "$targets")
+            # 更新で Claude Code が .claude.json を書き換えるので、メールは読み直す
+            JSON_FACTS_LOADED=0
             read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
             targets=$(auto_refresh_targets <<<"$rows")
         fi
-        usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "" "$models" | jq -c .
+        usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "" "$models" -c
         return 0
     fi
     [[ -n "$rows" ]] || die "コマンドがありません（cam add）"
@@ -1228,16 +1242,156 @@ model_of_args() {
     printf 'account\t-\t-\n'
 }
 
+# ---- .claude.json と settings のまとめ読み（issue #47） ----
+# cam usage と cam auto は、コマンドごとに .claude.json（全部で約3MB）と settings を jq で読み直していた
+# （cam usage 1回で jq を35回起動し、.claude.json を5回読んでいた）。load_json_facts と load_settings_facts は、
+# 要るファイルを1回の jq でまとめて読み、JSON_FACTS と SETTINGS_FACTS に「ファイル<US>値」の行で置く。
+# json_fact と settings_fact は、置いてあればそこから、無ければ前と同じく1つずつ jq で読んで FACT に入れる。
+# まとめ読みが失敗したとき（読めないファイル、値が1つでない .claude.json）は何も置かず、1つずつ読む前の読み方に任せる。
+# .claude.json の値が文字列でない、区切りの文字を含むなど、前の読み方と出力が変わりうるファイルも置かない。
+# サブシェル（$(...)）の中で読むと呼んだ側に残らないので、何度も使う側（cmd_usage）は先に呼んでおく。
+US=$'\037'
+JSON_FACTS="" JSON_FACTS_LOADED=0 SETTINGS_FACTS="" SETTINGS_FACTS_LOADED=0 FACT=""
+# 前の読み方（1つずつ）と同じ式。json_fact と account_of の読み直しにも使う
+JQ_OMD='.orgModelDefaultCache // null | if . == null then "" else "1" end'
+JQ_SETTINGS='if type == "object" then
+    [(.model | strings) // "", (.env | objects | .ANTHROPIC_MODEL | strings) // "", (if has("agent") then "1" else "" end)]
+    else ["", "", ""] end | @tsv'
+
+# コマンドの名前（collect_usage の行の1列目）ごとの設定ディレクトリと .claude.json を、ROW_DIRS と ROW_JSONS に並べる
+row_paths() {
+    local name rest
+    ROW_DIRS=() ROW_JSONS=()
+    while read -r name rest; do
+        [[ -n "$name" ]] || continue
+        if [[ -d "$PROFILES/$name" ]]; then
+            ROW_DIRS+=("$PROFILES/$name"); ROW_JSONS+=("$PROFILES/$name/.claude.json")
+        else
+            ROW_DIRS+=("$MASTER"); ROW_JSONS+=("$MASTER_JSON")
+        fi
+    done <<<"$1"
+}
+
+# in_list <値> <並び...>。並びに値があれば 0
+in_list() {
+    local v="$1" x; shift
+    for x in "$@"; do [[ "$x" == "$v" ]] && return 0; done
+    return 1
+}
+
+# load_json_facts <collect_usage の行>。行に出てくるコマンドの .claude.json を1回の jq で読む
+load_json_facts() {
+    [[ $JSON_FACTS_LOADED == 1 ]] && return 0
+    JSON_FACTS_LOADED=1 JSON_FACTS=""
+    local f out
+    local -a files=()
+    row_paths "$1"
+    for f in ${ROW_JSONS[@]+"${ROW_JSONS[@]}"}; do
+        [[ -f "$f" ]] && ! in_list "$f" ${files[@]+"${files[@]}"} && files+=("$f")
+    done
+    [[ ${#files[@]} -gt 0 ]] || return 0
+    out=$(jq -n -r --arg us "$US" --argjson n "${#files[@]}" '
+        [inputs | {f: input_filename, v: .}]
+        | if length != $n or (map(.f) | unique | length) != $n then error("not one value per file") else . end
+        | .[] | .f as $f
+        | (try (.v | [(.orgModelDefaultCache // null | if . == null then "" else "1" end),
+                      (.oauthAccount.organizationUuid // ""), (.oauthAccount.accountUuid // ""),
+                      (.oauthAccount.emailAddress // "未ログイン")]
+                | if all(.[]; type == "string" and (test("[\u001f\n\r]") | not)) then . else null end) catch null) as $r
+        | select($r != null) | ([$f] + $r) | join($us)' "${files[@]}" </dev/null 2>/dev/null) || return 0
+    JSON_FACTS=$out
+}
+
+# load_settings_facts <collect_usage の行>。model_of_account が見る settings のファイルを1回の jq で読む
+load_settings_facts() {
+    [[ $SETTINGS_FACTS_LOADED == 1 ]] && return 0
+    SETTINGS_FACTS_LOADED=1 SETTINGS_FACTS=""
+    local d f out line
+    local -a files=()
+    row_paths "$1"
+    for d in ${ROW_DIRS[@]+"${ROW_DIRS[@]}"}; do
+        for f in "$MANAGED_SETTINGS" "$d/remote-settings.json" "$PWD/.claude/settings.local.json" \
+            "$PWD/.claude/settings.json" "$d/settings.json"; do
+            [[ -f "$f" ]] && ! in_list "$f" ${files[@]+"${files[@]}"} && files+=("$f")
+        done
+    done
+    [[ ${#files[@]} -gt 0 ]] || return 0
+    # ファイルごとに、前の読み方の1行目（最初の値の分）を出す。値の無いファイルは空の行にする
+    out=$(jq -n -r --arg us "$US" "[inputs | {f: input_filename, t: ($JQ_SETTINGS)}]"'
+        | . as $all | $ARGS.positional[] | . as $f | [$all[] | select(.f == $f)] | $f + $us + (if length > 0 then .[0].t else "" end)' \
+        "${files[@]}" --args "${files[@]}" </dev/null 2>/dev/null) || return 0
+    SETTINGS_FACTS=$out
+}
+
+# fact_of <置いた行> <ファイル>。そのファイルの値を FACT に入れる。置いていなければ 1 を返す。
+# bash 3.2 の <<< は一時ファイルを作るので、ここと split_tab3 では使わない
+fact_of() {
+    local all=$'\n'"$1"$'\n' key=$'\n'"$2$US"
+    [[ "$all" == *"$key"* ]] || return 1
+    all=${all#*"$key"}
+    FACT=${all%%$'\n'*}
+}
+
+# split_tab3 <行>。IFS=$'\t' read -r T1 T2 T3 <<<"<行>" と同じ値を T1・T2・T3 に入れる（<<< を使わない）
+T1="" T2="" T3=""
+split_tab3() {
+    local IFS=$'\t' line=${1%%$'\n'*}
+    set -f
+    # shellcheck disable=SC2086
+    set -- $line
+    set +f
+    if (($# > 3)); then
+        IFS=$'\t' read -r T1 T2 T3 <<<"$line"
+    else
+        T1=${1:-} T2=${2:-} T3=${3:-}
+    fi
+}
+
+# json_fact <.claude.json>。組織の既定モデルがあれば 1（FACT_OMD）、組織の UUID（FACT_ORG）、アカウントの UUID（FACT_ACCT）、
+# メール（FACT_EMAIL）を入れる。前の読み方と同じく、ファイルが無いか読めなければ空、メールは読めなければ ?、無ければ 未ログイン。
+FACT_OMD="" FACT_ORG="" FACT_ACCT="" FACT_EMAIL=""
+json_fact() {
+    if [[ -n "$JSON_FACTS" ]] && fact_of "$JSON_FACTS" "$1"; then
+        FACT_OMD=${FACT%%"$US"*}; FACT=${FACT#*"$US"}
+        FACT_ORG=${FACT%%"$US"*}; FACT=${FACT#*"$US"}
+        FACT_ACCT=${FACT%%"$US"*}; FACT_EMAIL=${FACT#*"$US"}
+        return 0
+    fi
+    FACT_OMD="" FACT_EMAIL="未ログイン"
+    if [[ -f "$1" ]]; then
+        FACT_OMD=$(jq -r "$JQ_OMD" "$1" 2>/dev/null) || true
+        FACT_EMAIL=$(jq -r '.oauthAccount.emailAddress // "未ログイン"' "$1" 2>/dev/null || echo "?")
+    fi
+    FACT_ORG=$(jq -r '.oauthAccount.organizationUuid // empty' "$1" 2>/dev/null || true)
+    FACT_ACCT=$(jq -r '.oauthAccount.accountUuid // empty' "$1" 2>/dev/null || true)
+}
+
+# settings_fact <ファイル>。前の読み方（jq -r "$JQ_SETTINGS"）の出力を FACT に入れる
+settings_fact() {
+    [[ -n "$SETTINGS_FACTS" ]] && fact_of "$SETTINGS_FACTS" "$1" && return 0
+    FACT=$(jq -r "$JQ_SETTINGS" "$1" 2>/dev/null || true)
+}
+
 # model_of_account <設定ディレクトリ> <.claude.json> <model_of_args の1行>。「モデル<TAB>出所」を出す。決まらなければモデルは -
 model_of_account() {
-    local dir="$1" json="$2" kind model src f label label_model="" m a e ag org acct scope cat st
-    IFS=$'\t' read -r kind model src <<<"$3"
+    model_of_account_v "$@"
+    printf '%s' "$MODEL_LINE"
+}
+
+# model_of_account と同じことをして、出す1行（改行つき）を MODEL_LINE に入れる。サブシェルを作らずに呼ぶため（issue #47）
+MODEL_LINE=""
+model_of_account_v() {
+    local dir="$1" json="$2" kind model src f label label_model="" m a e ag omd org acct scope cat st
+    split_tab3 "$3"
+    kind=$T1 model=$T2 src=$T3
     case "$kind" in
-        fixed | unknown) printf '%s\t%s\n' "$model" "$src"; return 0 ;;
+        fixed | unknown) printf -v MODEL_LINE '%s\t%s\n' "$model" "$src"; return 0 ;;
     esac
+    json_fact "$json"
+    omd=$FACT_OMD org=$FACT_ORG acct=$FACT_ACCT
     if [[ "$kind" == account ]]; then
-        if [[ -f "$json" ]] && [[ "$(jq -r '.orgModelDefaultCache // null | if . == null then "" else "1" end' "$json" 2>/dev/null)" == 1 ]]; then
-            printf -- '-\t組織の既定モデルがある\n'; return 0
+        if [[ -f "$json" && "$omd" == 1 ]]; then
+            printf -v MODEL_LINE -- '-\t組織の既定モデルがある\n'; return 0
         fi
         # 先に効くものから順に見る。env.ANTHROPIC_MODEL はどのファイルのものでも model より先
         model="" src="" e="" ag=""
@@ -1250,63 +1404,87 @@ model_of_account() {
                 "$dir/settings.json") label=settings.json ;;
                 *) label=".claude/${f##*/}" ;;
             esac
-            IFS=$'\t' read -r m a st < <(jq -r 'if type == "object" then
-                [(.model | strings) // "", (.env | objects | .ANTHROPIC_MODEL | strings) // "", (if has("agent") then "1" else "" end)]
-                else ["", "", ""] end | @tsv' "$f" 2>/dev/null || true) || true
+            settings_fact "$f"
+            split_tab3 "$FACT"
+            m=$T1 a=$T2 st=$T3
             if [[ -n "${a:-}" && -z "$e" ]]; then e="$a"; src="$label の env"; fi
             [[ -n "${st:-}" ]] && ag="$label"
             if [[ -n "${m:-}" && -z "$model" ]]; then model="$m"; label_model="$label"; fi
         done
-        if [[ -n "$e" ]]; then printf '%s\t%s\n' "$e" "$src"; return 0; fi
-        if [[ -n "$ag" ]]; then printf -- '-\t%s に agent がある\n' "$ag"; return 0; fi
-        if [[ -n "$model" ]]; then printf '%s\t%s\n' "$model" "$label_model"; return 0; fi
+        if [[ -n "$e" ]]; then printf -v MODEL_LINE '%s\t%s\n' "$e" "$src"; return 0; fi
+        if [[ -n "$ag" ]]; then printf -v MODEL_LINE -- '-\t%s に agent がある\n' "$ag"; return 0; fi
+        if [[ -n "$model" ]]; then printf -v MODEL_LINE '%s\t%s\n' "$model" "$label_model"; return 0; fi
     fi
     # /model の保存（kind が account か default）
-    org=$(jq -r '.oauthAccount.organizationUuid // empty' "$json" 2>/dev/null || true)
-    acct=$(jq -r '.oauthAccount.accountUuid // empty' "$json" 2>/dev/null || true)
-    if [[ -z "$org" || -z "$acct" ]]; then printf -- '-\tアカウントの UUID が分からない\n'; return 0; fi
+    if [[ -z "$org" || -z "$acct" ]]; then printf -v MODEL_LINE -- '-\tアカウントの UUID が分からない\n'; return 0; fi
     org=$(tr '[:upper:]' '[:lower:]' <<<"$org")
     scope=$(printf %s "$(tr '[:upper:]' '[:lower:]' <<<"$acct")" | shasum -a 256 | cut -c1-12)
     cat="$dir/cache/model-catalog/$org-$scope-cc.json"
-    [[ -f "$cat" ]] || { printf -- '-\t/model の保存の控えが無い\n'; return 0; }
+    [[ -f "$cat" ]] || { printf -v MODEL_LINE -- '-\t/model の保存の控えが無い\n'; return 0; }
     st=$(jq -r '.catalog.state // {} | if ((.org_enforced_default_model | strings) // "" | length) > 0 then "enforced"
                 elif .selection_source == "user_setting" and ((.model | strings) // "") != "" then "pick\t" + .model
                 else "none" end' "$cat" 2>/dev/null || echo bad)
     case "$st" in
-        pick$'\t'*) printf '%s\t/model の保存\n' "${st#pick$'\t'}"; return 0 ;;
-        enforced) printf -- '-\t組織が決めた既定モデルがある\n'; return 0 ;;
+        pick$'\t'*) printf -v MODEL_LINE '%s\t/model の保存\n' "${st#pick$'\t'}"; return 0 ;;
+        enforced) printf -v MODEL_LINE -- '-\t組織が決めた既定モデルがある\n'; return 0 ;;
         none) ;;
-        *) printf -- '-\t/model の保存の控えが読めない\n'; return 0 ;;
+        *) printf -v MODEL_LINE -- '-\t/model の保存の控えが読めない\n'; return 0 ;;
     esac
-    if [[ -n "${ANTHROPIC_DEFAULT_MODEL:-}" ]]; then printf '%s\tANTHROPIC_DEFAULT_MODEL\n' "$ANTHROPIC_DEFAULT_MODEL"; return 0; fi
-    printf 'default\tClaude Code の既定\n'
+    if [[ -n "${ANTHROPIC_DEFAULT_MODEL:-}" ]]; then printf -v MODEL_LINE '%s\tANTHROPIC_DEFAULT_MODEL\n' "$ANTHROPIC_DEFAULT_MODEL"; return 0; fi
+    printf -v MODEL_LINE 'default\tClaude Code の既定\n'
 }
 
 # watches_fable <モデル>。Fable の週枠を見るなら 1、見ないなら 0 を出す。決まらない（-）と、知らない名前は 1
+# 大文字と小文字は区別しない。tr を起動しないよう、nocasematch で比べる（issue #47）
 watches_fable() {
-    local m v
-    m=$(tr '[:upper:]' '[:lower:]' <<<"$1"); m=${m%\[1m\]}
+    watches_fable_v "$1"
+    echo "$WATCH"
+}
+
+# watches_fable と同じ値を WATCH に入れる（サブシェルを作らずに呼ぶため）
+WATCH=""
+watches_fable_v() {
+    local m="$1" v="" r
+    if shopt -q nocasematch; then r=1; else r=0; fi
+    shopt -s nocasematch
+    [[ "$m" == *"[1m]" ]] && m=${m%????}
     case "$m" in
-        opus | sonnet | haiku)
-            # 別名は ANTHROPIC_DEFAULT_<OPUS など>_MODEL で別のモデルに向けられる
-            v="ANTHROPIC_DEFAULT_$(tr '[:lower:]' '[:upper:]' <<<"$m")_MODEL"
-            if [[ -n "${!v:-}" ]]; then watches_fable "${!v}"; else echo 0; fi ;;
-        *fable*) echo 1 ;;
-        default | opusplan | *opus* | *sonnet* | *haiku*) echo 0 ;;
-        *) echo 1 ;;
+        opus) v=ANTHROPIC_DEFAULT_OPUS_MODEL ;;
+        sonnet) v=ANTHROPIC_DEFAULT_SONNET_MODEL ;;
+        haiku) v=ANTHROPIC_DEFAULT_HAIKU_MODEL ;;
+        *fable*) m=1 ;;
+        default | opusplan | *opus* | *sonnet* | *haiku*) m=0 ;;
+        *) m=1 ;;
     esac
+    [[ $r == 1 ]] || shopt -u nocasematch
+    # 別名は ANTHROPIC_DEFAULT_<OPUS など>_MODEL で別のモデルに向けられる
+    if [[ -n "$v" ]]; then
+        if [[ -n "${!v:-}" ]]; then watches_fable_v "${!v}"; else WATCH=0; fi
+    else
+        WATCH=$m
+    fi
 }
 
 # models_of_rows <collect_usage の行> [claude の引数...]。コマンドごとに「名前<TAB>モデル<TAB>出所<TAB>Fable を見るか」を出す
 models_of_rows() {
     local rows="$1" common name rest dir json line; shift
     common=$(model_of_args "$@")
+    # 読むファイルを先にまとめて読む（issue #47）。--model などで決まるときは読まない
+    case "${common%%$'\t'*}" in
+        account) load_json_facts "$rows"; load_settings_facts "$rows" ;;
+        default) load_json_facts "$rows" ;;
+    esac
     while read -r name rest; do
         [[ -n "$name" ]] || continue
-        dir=$(config_dir_of "$name")
-        if [[ -d "$PROFILES/$name" ]]; then json="$PROFILES/$name/.claude.json"; else json="$MASTER_JSON"; fi
-        line=$(model_of_account "$dir" "$json" "$common")
-        printf '%s\t%s\t%s\n' "$name" "$line" "$(watches_fable "${line%%$'\t'*}")"
+        if [[ -d "$PROFILES/$name" ]]; then
+            dir="$PROFILES/$name" json="$PROFILES/$name/.claude.json"
+        else
+            dir="$MASTER" json="$MASTER_JSON"
+        fi
+        model_of_account_v "$dir" "$json" "$common"
+        line=${MODEL_LINE%$'\n'}
+        watches_fable_v "${line%%$'\t'*}"
+        printf '%s\t%s\t%s\n' "$name" "$line" "$WATCH"
     done <<<"$rows"
 }
 
