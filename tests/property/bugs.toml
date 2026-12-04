@@ -198,9 +198,16 @@ ref = "#29"
 on_main = false
 bug = "cam auto の更新で、中で走るコマンドが対象の名前の並びを標準入力から読み切り、2つ目以降の期限切れのコマンドを更新しなかった"
 property = "期限切れで値の分からないコマンドが N 個あれば、cam auto は N 個とも更新を試す"
-entrance = "cam auto（偽の claude は標準入力を読み切る。本物の claude -p も標準入力を読む）"
-fakes = "一時 HOME、CAM_TEST_USAGE、CAM_TEST_KEYCHAIN、CAM_TEST_PS、PATH の先頭の偽の claude"
+entrance = "cam auto（PATH の先頭の偽の security が標準入力を読み切る）"
+fakes = "一時 HOME、CAM_TEST_USAGE、CAM_TEST_PS、PATH の先頭の偽の security（標準入力を読み切る）と claude"
 test = "tests/property/test_auto.py::test_auto_refresh_tries_every_target"
+# 今の main でも落ちるので xfail(strict) で置いた。before_after.py は --runxfail で走らせ、before も after も failed になる
+xfail = "#52"
+note = """f8ab846 の親の refresh_one は、もともと claude を </dev/null で呼んでいた。偽の claude か偽の curl だけが標準入力を読み切る形では、
+直す前も今も、期限切れのコマンドを全部更新した。偽の security が読み切る形にすると、直す前は1個だけ更新した。今の main も1個だけで、
+auto_refresh のループの中の token_valid（oauth_of から security を呼ぶ）に </dev/null が無いため（#52）。
+本物の security が標準入力を読むかは、項目が無いときの経路（終了コード 44）で1回見ただけで、そのときは読まなかった。
+項目があるときの -w は確かめていない（本物の資格情報に触るため）。f8ab846 は、本物で起きた取りこぼしではなく予防の直しだった可能性が高い。"""
 
 [[bug]]
 id = "P18"

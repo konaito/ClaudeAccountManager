@@ -68,7 +68,9 @@ def run_one(bug: dict, tree: Path, label: str, outdir: Path) -> dict:
     if lang == "swift":
         cmd = [str(HERE / "cambar" / "run.sh"), "--tree", str(tree), "--filter", test.split("/")[-1]]
     else:
-        cmd = ["uv", "run", "--project", str(HERE), "pytest", "-x", "-q", "-p", "no:cacheprovider",
+        # --runxfail: 今の main に残る穴として xfail(strict) にした試験（P17、#52）も、印を外して走らせ、
+        # 直す前も今も実際に落ちるかを記録する
+        cmd = ["uv", "run", "--project", str(HERE), "pytest", "-x", "-q", "-p", "no:cacheprovider", "--runxfail",
                str(ROOT / test.split("::")[0]) + "::" + test.split("::")[1]]
     t0 = time.time()
     p = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=3600)
