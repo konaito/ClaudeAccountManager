@@ -2,3 +2,4 @@
 profiles/
 .env
 menubar/.build/
+artifacts/

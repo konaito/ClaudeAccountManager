@@ -1,0 +1,384 @@
+# 過去に直した不具合と、それを確かめる property test の一覧（issue #48）。
+# 1行が「壊れていた性質」1つ。1つのコミットで2つ以上の性質を直したものは行を分けた。
+# 各行の項目:
+#   fix       直したコミット。直す前は fix の親（fix^）
+#   ref       issue か PR の番号
+#   on_main   直す前の状態が main に出ていたか（false は同じ PR の中で作って直したもの）
+#   bug       何が壊れていたか
+#   property  いまの main で成り立つ形で書いた性質
+#   entrance  試験が cam をどこから呼ぶか
+#   fakes     差し替えるもの（本物には触らない）
+#   test      試験の場所（pytest のノード ID か swift の試験名）。無いときは none と no_test_reason
+#   files     直す前の版で差し替えるファイル（既定は cam）
+# 直す前後の実行は tests/property/before_after.py がこの一覧から行う。
+
+[[bug]]
+id = "P01"
+fix = "258a0c4"
+ref = "PR #9"
+on_main = true
+bug = "install.sh の完了メッセージで $APP の直後に全角の「（」が続き、set -u で APP?: unbound variable になって止まる"
+property = "install.sh の完了メッセージの行は、どんな APP のパスでも set -u で止まらず、パスをそのまま出す"
+entrance = "install.sh から完了メッセージの echo 行だけを取り出し、bash -u で APP を与えて走らせる（install.sh 自体は走らせない）"
+fakes = "無し（launchctl と swift build を含む install.sh 本体は走らせない）"
+files = ["menubar/install.sh"]
+test = "tests/property/test_install.py::test_install_message_survives_set_u"
+
+[[bug]]
+id = "P02"
+fix = "d47f4b6"
+ref = "PR #7"
+on_main = true
+bug = "CamBar のメニューで、cam auto が選ぶコマンドを一番上の「cam auto → X」の行と太字で2回出していた"
+property = "メニューの中身に「cam auto →」の行は無く、best のコマンドの行だけに「*名前」が出る"
+entrance = "CamBar の UsageView を ViewInspector で読む"
+fakes = "無し（JSON を渡すだけ）"
+files = ["menubar/Sources/CamBar"]
+lang = "swift"
+test = "CamBarPropertyTests/bestMarkOnlyOnBestRow"
+
+[[bug]]
+id = "P03"
+fix = "030a4a0"
+ref = "PR #8"
+on_main = true
+bug = "信頼済みフォルダ（projects[パス].hasTrustDialogAccepted）がアカウントごとの .claude.json に閉じていて、ほかのアカウントでは確認が出た"
+property = "cam sync X の後、X の .claude.json では、~/.claude.json かどれかのプロファイルで true のフォルダが全部 true になり、false は写らず、oauthAccount は変わらない"
+entrance = "cam sync <名前>"
+fakes = "一時 HOME"
+test = "tests/property/test_sync.py::test_trusted_dirs_reach_profile"
+
+[[bug]]
+id = "P04"
+fix = "857c836"
+ref = "PR #10"
+on_main = true
+bug = "usage API の 429 をトークン切れと区別せず、前回取れた値も使わなかった"
+property = "API が 429 を返したコマンドは、5時間以内の控えがあれば status cached で控えの値を出し、トークン切れの理由を出さない"
+entrance = "cam usage --json"
+fakes = "一時 HOME、PATH の先頭の偽の security と curl"
+test = "tests/property/test_usage.py::test_429_uses_cache"
+
+[[bug]]
+id = "P05"
+fix = "1e7422c"
+ref = "PR #11"
+on_main = false
+bug = "5時間枠 90% のとき 1-0.90 が浮動小数で 0.10 を下回り、通常候補から外れた"
+property = "使用率が整数のとき、正確な分数で通常候補の条件（H ≥ ΔH かつ W − ΔW ≥ R）を満たすコマンドがあれば、choice は normal になる"
+entrance = "cam usage --json（CAM_TEST_USAGE と CAM_TEST_NOW）"
+fakes = "一時 HOME、CAM_TEST_USAGE"
+test = "tests/property/test_choice.py::test_integer_boundary_is_normal"
+
+[[bug]]
+id = "P06"
+fix = "1e7422c"
+ref = "PR #11"
+on_main = false
+bug = "フォールバックで、すでに保護枠を割っているコマンドを先に選んでいた（新しく保護枠を割らないものを先にするはずだった）"
+property = "choice が fallback のとき、選んだコマンドの順位（次の作業ぶんがあるか、使って新しく保護枠を割らないか）は候補の中で最小"
+entrance = "cam usage --json（CAM_TEST_USAGE と CAM_TEST_NOW）"
+fakes = "一時 HOME、CAM_TEST_USAGE"
+test = "tests/property/test_choice.py::test_fallback_rank_is_minimal"
+
+[[bug]]
+id = "P07"
+fix = "097bdde"
+ref = "PR #12"
+on_main = true
+bug = ".oauth_refresh.lock などの lock がプロファイルから ~/.claude へのリンクになり、Claude Code が rmdir できずトークンが更新されなかった"
+property = "cam sync の後、プロファイルの中でアカウントごとに分ける名前（*.lock、*.lock.* など）は ~/.claude を指すリンクにならず、~/.claude/X/X の自分を指すリンクも残らない。~/.claude の外を指すリンクは残る"
+entrance = "cam sync <名前>"
+fakes = "一時 HOME"
+test = "tests/property/test_sync.py::test_lock_files_are_per_account"
+
+[[bug]]
+id = "P08"
+fix = "94f4205"
+ref = "PR #13"
+on_main = true
+bug = "ln -sn の直前に Claude Code が同じ名前の実体のフォルダを作ると、その中にリンクを作った"
+property = "リンクを張る直前に実体のフォルダができても、そのフォルダの中に ~/.claude を指すリンクはできない"
+entrance = "cam sync <名前>（PATH の偽の ln が、張る直前に宛先のフォルダを作る）"
+fakes = "一時 HOME、PATH の先頭の偽の ln"
+test = "tests/property/test_sync.py::test_no_link_inside_real_dir"
+
+[[bug]]
+id = "P09"
+fix = "ba23132"
+ref = "#14"
+on_main = true
+bug = "Keychain に同じ項目名で acct の違う項目が2つあると、mcpOAuth だけの項目を読んでトークンが無いことになった"
+property = "acct=$USER の項目に claudeAiOauth があれば、ほかに acct の違う項目がいくつあっても、そのトークンで使用率を取る"
+entrance = "cam usage --json"
+fakes = "一時 HOME、PATH の先頭の偽の security と curl"
+test = "tests/property/test_usage.py::test_keychain_duplicate_items"
+
+[[bug]]
+id = "P10"
+fix = "ba23132"
+ref = "#14"
+on_main = true
+bug = "5時間より前に取った控えの 5h 0% で、上限中のコマンドを選んだ"
+property = "取った時刻が5時間より前の控え（cached）のコマンドは、cam auto が選ぶコマンド（best）にならない"
+entrance = "cam usage --json（CAM_TEST_USAGE と CAM_TEST_NOW）"
+fakes = "一時 HOME、CAM_TEST_USAGE"
+test = "tests/property/test_choice.py::test_stale_cache_never_best"
+
+[[bug]]
+id = "P11"
+fix = "180b254"
+ref = "#17"
+on_main = true
+bug = "期限切れのトークンで API を呼び、429 が返って limited（しばらくすると取れる）と出た"
+property = "expiresAt を過ぎたトークンでは API を呼ばず、status は limited にならず、理由に期限切れが出る"
+entrance = "cam usage --json"
+fakes = "一時 HOME、PATH の先頭の偽の security と curl（呼ばれたら記録する）"
+test = "tests/property/test_usage.py::test_expired_token_skips_api"
+
+[[bug]]
+id = "P12"
+fix = "d2fb4fc"
+ref = "#17"
+on_main = false
+bug = "期限切れのトークンでは、5時間以内の控えがあっても notoken にして値を捨てた"
+property = "期限切れでも5時間以内の控えがあれば、status cached で控えの値を出す"
+entrance = "cam usage --json"
+fakes = "一時 HOME、PATH の先頭の偽の security と curl"
+test = "tests/property/test_usage.py::test_expired_token_keeps_fresh_cache"
+
+[[bug]]
+id = "P13"
+fix = "7015d33"
+ref = "#18"
+on_main = true
+bug = "判定できない（unknown）とき、上限と分かっているコマンドを起動した"
+property = "choice が unknown のとき cam auto が起動するのは、値の分からないコマンドで、5時間枠が戻った控えのコマンドがあればそちらが先"
+entrance = "cam auto（~/.cam/bin の偽のコマンドが呼ばれた名前を出す）"
+fakes = "一時 HOME、CAM_TEST_USAGE、CAM_TEST_KEYCHAIN、CAM_TEST_PS、PATH の先頭の偽の claude"
+test = "tests/property/test_auto.py::test_unknown_never_launches_limited"
+
+[[bug]]
+id = "P14"
+fix = "6582c42"
+ref = "#24"
+on_main = true
+bug = "信頼済みの ~/Documents の下でも、新しい git リポジトリを開くたびに信頼の確認が出た"
+property = "git リポジトリの中のどのフォルダで起動用コマンドを使っても、claude が起動する前に全 .claude.json でリポジトリのいちばん上が信頼済みになる"
+entrance = "~/.cam/bin/<名前>（起動用コマンド）。claude は偽物"
+fakes = "一時 HOME、PATH の先頭の偽の claude"
+test = "tests/property/test_trust.py::test_launcher_trusts_repo_root"
+
+[[bug]]
+id = "P15"
+fix = "c6cd643"
+ref = "#24"
+on_main = false
+bug = "ホームフォルダが git リポジトリのとき、ホームフォルダを信頼済みに書いた"
+property = "ホームが git リポジトリでも、ホームの下のどこで起動しても、ホームフォルダのキーは書かれない"
+entrance = "~/.cam/bin/<名前>（起動用コマンド）"
+fakes = "一時 HOME、PATH の先頭の偽の claude"
+test = "tests/property/test_trust.py::test_home_repo_never_trusted"
+
+[[bug]]
+id = "P16"
+fix = "9296683"
+ref = "#26"
+on_main = false
+bug = "MCP の取り込みで ~/.claude.json を書く mktemp・chmod・mv が失敗しても、cam が止まらずに進んだ"
+property = "取り込みで ~/.claude.json を書く一時ファイルが作れないとき、cam sync は 0 以外で止まり、~/.claude.json は変わらない"
+entrance = "cam sync <名前>（PATH の偽の mktemp が .claude.json.cam. の一時ファイルだけ作れない）"
+fakes = "一時 HOME、PATH の先頭の偽の mktemp"
+test = "tests/property/test_sync.py::test_master_write_failure_stops"
+
+[[bug]]
+id = "P17"
+fix = "f8ab846"
+ref = "#29"
+on_main = false
+bug = "cam auto の更新で、中で走るコマンドが対象の名前の並びを標準入力から読み切り、2つ目以降の期限切れのコマンドを更新しなかった"
+property = "期限切れで値の分からないコマンドが N 個あれば、cam auto は N 個とも更新を試す"
+entrance = "cam auto（偽の claude は標準入力を読み切る。本物の claude -p も標準入力を読む）"
+fakes = "一時 HOME、CAM_TEST_USAGE、CAM_TEST_KEYCHAIN、CAM_TEST_PS、PATH の先頭の偽の claude"
+test = "tests/property/test_auto.py::test_auto_refresh_tries_every_target"
+
+[[bug]]
+id = "P18"
+fix = "6b3043b"
+ref = "#21"
+on_main = true
+bug = "CamBar が、控えの値（cached）の行にトークンの期限切れの理由を出さなかった"
+property = "status cached で reason のあるコマンドは、メニューの中身にその reason が出る"
+entrance = "CamBar の UsageView を ViewInspector で読む"
+fakes = "無し"
+files = ["menubar/Sources/CamBar"]
+lang = "swift"
+test = "CamBarPropertyTests/cachedReasonIsShown"
+
+[[bug]]
+id = "P19"
+fix = "6b3043b"
+ref = "#21"
+on_main = true
+bug = "CamBar が、判定できない（unknown）ときも全部上限のときも「なし」と出した"
+property = "best が無く choice が unknown なら、メニューバーのタイトルは「不明」で「なし」ではない"
+entrance = "CamBar の menuTitle"
+fakes = "無し"
+files = ["menubar/Sources/CamBar"]
+lang = "swift"
+test = "CamBarPropertyTests/unknownTitleIsNotNone"
+
+[[bug]]
+id = "P20"
+fix = "6b3043b"
+ref = "#21"
+on_main = true
+bug = "CamBar が、前日以前の控えの時刻を日付なしの H:mm で出した"
+property = "控えを取った日が今日でなければ、「時点の値」に月日が付く"
+entrance = "CamBar の UsageView を ViewInspector で読む"
+fakes = "無し"
+files = ["menubar/Sources/CamBar"]
+lang = "swift"
+test = "CamBarPropertyTests/asOfHasDateWhenNotToday"
+
+[[bug]]
+id = "P21"
+fix = "b4d25eb"
+ref = "#21"
+on_main = true
+bug = "CamBar が、5時間より前に取った控えの5時間枠を 0% と出し、使えるように見えた"
+property = "fetched_at から見て5時間より前の控えの行は、5時間枠に % を出さず「不明」と出す"
+entrance = "CamBar の UsageView を ViewInspector で読む"
+fakes = "無し"
+files = ["menubar/Sources/CamBar"]
+lang = "swift"
+test = "CamBarPropertyTests/staleCacheFiveHourIsUnknown"
+
+[[bug]]
+id = "P22"
+fix = "ca8a0f9"
+ref = "#32"
+on_main = true
+bug = "claude が PATH に無くて走らせなかったのに、試した時刻を残し、次の10分は更新を試せなかった"
+property = "claude が PATH に無い cam refresh の後でも、claude を PATH に戻せばすぐに更新を試す"
+entrance = "cam refresh <名前>"
+fakes = "一時 HOME、CAM_TEST_KEYCHAIN、CAM_TEST_PS、PATH の先頭の偽の claude"
+test = "tests/property/test_refresh.py::test_missing_claude_does_not_block_retry"
+
+[[bug]]
+id = "P23"
+fix = "db7ce8b"
+ref = "#32"
+on_main = false
+bug = "CamBar --poll（試験用の入口）が CAM_TEST_KEYCHAIN 無しでも走り、本物の Keychain を読んで本物の更新を走らせうる"
+property = "CAM_BIN か CAM_TEST_KEYCHAIN のどちらかが無ければ、CamBar --poll は cam を呼ばずに終了コード 2 で終わる"
+entrance = "ビルドした CamBar --poll（CAM_BIN は呼ばれたら記録する偽の cam）"
+fakes = "一時 HOME、偽の cam"
+files = ["menubar/Sources/CamBar"]
+lang = "swift-cli"
+test = "tests/property/test_cambar_cli.py::test_poll_refuses_without_test_keychain"
+
+[[bug]]
+id = "P24"
+fix = "b8e4010"
+ref = "#37"
+on_main = true
+bug = "トークンの期限を過ぎていても、そのコマンドの claude が動いていれば更新を飛ばし、開いたままのコマンドが自分で抜けられなかった"
+property = "expiresAt を過ぎていれば、そのコマンドの claude が何個動いていても cam refresh は更新を走らせる。期限の前の5分の窓で動いていれば飛ばす"
+entrance = "cam refresh <名前>"
+fakes = "一時 HOME、CAM_TEST_KEYCHAIN、CAM_TEST_PS、PATH の先頭の偽の claude"
+test = "tests/property/test_refresh.py::test_expired_refreshes_even_if_running"
+
+[[bug]]
+id = "P25"
+fix = "dc82c8c"
+ref = "#36"
+on_main = false
+bug = "起動時の SessionStart は ~/.claude/sessions/<pid>.json が書かれる前に走るので、cam re --record が記録しなかった"
+property = "sessions のファイルが hook の開始から 1.5 秒以内に現れれば、cam re --record は記録する"
+entrance = "cam re --record"
+fakes = "一時 HOME、CAM_TEST_PID、CAM_TEST_PROCS、CAM_TEST_CLAUDE_PID"
+test = "tests/property/test_re.py::test_record_waits_for_session_file"
+
+[[bug]]
+id = "P26"
+fix = "dc82c8c"
+ref = "#36"
+on_main = false
+bug = "claude -p（entrypoint が sdk-cli）のセッションも記録し、端末の最後のセッションを上書きした"
+property = "entrypoint が cli でないセッションは、cam re --record で記録されない"
+entrance = "cam re --record"
+fakes = "一時 HOME、CAM_TEST_PID、CAM_TEST_PROCS、CAM_TEST_CLAUDE_PID"
+test = "tests/property/test_re.py::test_record_only_cli_entrypoint"
+
+[[bug]]
+id = "P27"
+fix = "eeedd56"
+ref = "#41"
+on_main = true
+bug = "Fable の週枠が 100% のコマンドを cam auto が選び、Fable で止まった"
+property = "起動するモデルが Fable のとき、Fable の週枠が 100% のコマンドは best にならない"
+entrance = "cam usage --json（CAM_TEST_USAGE、ANTHROPIC_MODEL）"
+fakes = "一時 HOME、CAM_TEST_USAGE"
+test = "tests/property/test_choice.py::test_fable_full_never_best_for_fable"
+
+[[bug]]
+id = "P28"
+fix = "2b3f191"
+ref = "#43"
+on_main = true
+bug = "Opus で起動するときも Fable の週枠を見て、Fable の週枠が 100% のコマンドを候補から外した"
+property = "起動するモデルが Fable でないと決まっているとき、選ぶ結果は Fable の週枠の値に左右されない"
+entrance = "cam usage --json（CAM_TEST_USAGE、ANTHROPIC_MODEL）"
+fakes = "一時 HOME、CAM_TEST_USAGE"
+test = "tests/property/test_choice.py::test_fable_ignored_for_other_models"
+
+[[bug]]
+id = "P29"
+fix = "cbeddcb"
+ref = "#45"
+on_main = false
+bug = "githubRepoPaths を全ファイルの和で写していたので、Claude Code が並べ替えたり消したりしたパスが戻った"
+property = "あるプロファイルで githubRepoPaths の1つのリポジトリの並びを変えたり消したりすると、cam sync の後は全ファイルがその並びになる"
+entrance = "cam sync <名前>"
+fakes = "一時 HOME"
+test = "tests/property/test_sync.py::test_github_repo_paths_follow_change"
+
+[[bug]]
+id = "P30"
+fix = "5c5c885"
+ref = "PR #16"
+on_main = true
+bug = "プロファイルの中で claude mcp add した MCP が、ほかのプロファイルに広がらず、次の起動で消えた"
+property = "どれかのプロファイルにだけある MCP は、cam sync の後 ~/.claude.json と全プロファイルに入る。同じ名前で中身が違えば ~/.claude.json が勝つ"
+entrance = "cam sync <名前>"
+fakes = "一時 HOME"
+test = "tests/property/test_sync.py::test_profile_mcp_spreads"
+
+# ---- 不具合の修正ではないコミット（00d59a1 までの、マージでないコミットを全部分けた） ----
+# kind: feature（新しい働き）、perf（速さ）、test（試験だけ）、docs（文書だけ）、rename（名前だけ）
+# 不具合の修正を含む機能のコミットは、修正の部分だけを上の一覧に入れた。
+[[other]]
+commits = ["ece91a8", "d794bfa", "2d920d1", "471abcd", "95a9ecd", "f271c14", "b8e8606", "3a73cae", "5faf11c", "3e4bbd8", "ca8a0f9", "b670ded", "8cdad4f", "9948cf1"]
+kind = "feature"
+note = "新しいサブコマンドや働きを足したもの。ca8a0f9 は cam usage --json --refresh を足した機能のコミットだが、claude が PATH に無いときの直し（P22）を含む。9948cf1（#45）は「共通にする」という目的の issue で、壊れていた働きを直したものではない"
+
+[[other]]
+commits = ["54f48c0", "d7b414d", "8cedfd5"]
+kind = "perf"
+note = "速さの改善と計測。54f48c0 は使用率を全コマンド同時に取る、d7b414d（#26）は変わっていなければ書かない。結果を変えない変更で、壊れていた性質は無い。d7b414d の「変わっていなければ書かない」は tests/sync_unchanged_test.sh が確かめている"
+
+[[other]]
+commits = ["f96098a", "d8e002d", "0c3588b", "b1d9827", "8278a15", "bae00aa", "7546384", "d02b81a", "54fe47c", "59bd2b4"]
+kind = "test"
+note = "試験と試験用の差し替え口（CAM_TEST_KEYCHAIN、CAM_TEST_API）だけ"
+
+[[other]]
+commits = ["b7fddc2", "6ff9e6b", "1089b8b", "4a6474c"]
+kind = "docs"
+note = "README だけ"
+
+[[other]]
+commits = ["be35140"]
+kind = "rename"
+note = "README のプロジェクト名だけ"
