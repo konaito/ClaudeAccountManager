@@ -27,4 +27,5 @@ Preconditions:
 ## Gotchas
 
 - 表のリセット時刻は TZ で変わる。fixture は TZ=Asia/Tokyo に固定している
-- `settings` シーンの cc（`{"agent":"x"}` だけの settings.json）は、モデルが「1」と出る。前の版からある不具合で、#62 にした。直すまでは期待値にしない
+- `settings` シーンの cc（`{"agent":"x"}` だけの settings.json）は、`cc は 決まらない（settings.json に agent がある）` と出て、Fable の週枠を見る。#62 より前の版は、空の列が詰まってモデルを「1」と出していた
+- `ANTHROPIC_DEFAULT_OPUS_MODEL=opus` のように別名が自分を指すときも、`cam usage` は終わり、そのコマンドは Fable の週枠を見る（`--json` の `watches_fable` が true）。#59 より前の版は終わらなかった。`scripts/drive.sh settings ANTHROPIC_DEFAULT_OPUS_MODEL=opus -- usage --json` で aa・ee の `watches_fable` を見る
