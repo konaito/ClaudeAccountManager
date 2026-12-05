@@ -1751,12 +1751,12 @@ auto_refresh() {
     while read -r name; do
         [[ -n "$name" ]] || continue
         printf 'cam: %s のトークンが期限切れなので更新します（cam refresh %s、1つ数秒）… ' "$name" "$name" >&2
-        # 対象の名前は標準入力から読んでいるので、中で走るもの（security、ps、claude）には渡さない
+        # 対象の名前は標準入力から読んでいるので、中で走るもの（security、ps、claude）には渡さない（token_valid も security を呼ぶ。issue #52）
         line=$(refresh_one "$name" </dev/null) || true
         line=${line#"$name"}
         line=${line#"${line%%[! ]*}"}
         echo "${line:-結果が分からない}" >&2
-        token_valid "$name" && fresh+="$name "
+        token_valid "$name" </dev/null && fresh+="$name "
     done <<<"$2"
     while read -r line; do
         [[ -n "$line" ]] || continue
