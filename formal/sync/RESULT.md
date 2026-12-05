@@ -4,13 +4,15 @@
 
 ## 担当 14 件のまとめ
 
+担当 14 件の内訳は、証明 0、有界検査 6、論証 1、反例 7。
+
 | 判定 | 件数 | ID |
 |---|---|---|
 | 有界検査（反例なし） | 6 | S1 S3 S4 S8 S9 S13 |
-| 有界検査と論証 | 2 | S15 S17 |
-| 反例 | 6 | S2（ロック無しのときだけ） S5 S6 S7（壊れた形の入力のときだけ） S14 S16（README に既知として書いてある場合だけ） |
+| 論証（権限 600 と一時ファイルの残りは有界検査でも確かめた） | 1 | S15 |
+| 反例 | 7 | S2（ロック無しのときだけ）、S5、S6（影響なし）、S7（壊れた形の入力のときだけ）、S14、S16（README に既知として書いてある場合だけ）、S17（ホームに .git があるときだけ） |
 
-S2・S7・S16 は、範囲の一部で有界検査が通り、残りの範囲で反例が出た。範囲の分け方は表に書いた。
+S2・S7・S16・S17 は、範囲の一部で有界検査が通り、残りの範囲で反例が出た。範囲の分け方は表に書いた。
 
 ## 表
 
@@ -29,7 +31,7 @@ S2・S7・S16 は、範囲の一部で有界検査が通り、残りの範囲で
 | S14 | 反例（3つ。1つ目は意図の確認が要る） | links.sh の 528 通り（S13 と同じ）。同期の後の ~/.claude の名前ごとに、PER_ACCOUNT に当たる名前はプロファイルで ~/.claude を指すリンクでないこと、当たらない名前はプロファイルで ~/.claude/<名前> を指すリンクであること（相対パスで同じ先を指すものも通す）を見た。落ちたのは次の 3 種類で、それ以外は全部通った | `$ART/results-links.jsonl`、`$ART/cases/links-*`、`formal/repro/S14-*.sh` | (1) sync_profile 194 行の `[[ -L "$dir/$f" ]] && continue` は、リンクなら指す先を見ずに飛ばす。(2) unlink_per_account 139 行は readlink の文字列が "$MASTER/" で始まるかだけを見る。(3) adopt は、残し先 <プロファイル>/.cam-replaced/<時刻>/ と移し元 <プロファイル>/.cam-replaced が重なる。形によって rmdir（170 行、Directory not empty）、mkdir -p（Not a directory）、mv（自分の中への rename）のどれかが失敗し、set -e で止まる | (1) `S14-foreign-link-kept.sh` は終了コード 1。外を指すリンクは、PER_ACCOUNT でない名前でも張り替えない（30 通り）。本人の dotfiles へのリンクを残す意図かもしれない。(2) `S14-relative-per-account-link.sh` は終了コード 1。PER_ACCOUNT の名前で ~/.claude を相対パスで指すリンクは消さない（36 通り）。絶対パスのリンクは消す。cam 自身は相対パスでは張らない。(3) `S14-cam-replaced-in-master.sh` は終了コード 1。~/.claude に .cam-replaced（ファイル、フォルダ、リンクのどれでも）があり、プロファイルに実体の .cam-replaced（ファイルかフォルダ）があると、cam sync が終了コード 1 で止まり、あとの名前にリンクを張らない（6 通り）。実体は残る |
 | S15 | 論証と有界検査 | s15.sh で、cam の書き込み操作 89 行を関数ごとに全部挙げて分類した。.claude.json に届きうるのは sync_claude_json、trust_cwd、adopt_write_master の3つだけで、どれも「同じフォルダに mktemp → chmod 600 → mv」の順であることを行番号で確かめた。動的には、全生成の各ケース（inode の変わった .claude.json が 600 か）、trust.sh の書いた回、s15.sh の 644 のファイルで確かめ、全部 600 だった | `$ART/s15-writes.txt`、`formal/sync/s15.sh` | sync_claude_json 594〜597 行、trust_cwd 638〜641 行、adopt_write_master 514〜517 行。同じフォルダの rename(2) なので、読み手は前の中身か新しい中身のどちらかを見る（書きかけは見ない）。fsync はしないので、電源断の後の中身までは言えない。ほかの関数が届かない理由は s15.sh の表に書いた（adopt は PER_ACCOUNT を飛ばした名前だけを移す、など） | |
 | S16 | 有界検査（控えと違う値、控えが無いとき、リンク）、反例（既知: 控えと同じ値を本人が選んだとき） | model の生成の 135 通り。settings.json は{無い, JSON でない, model 無し, model が null, model が "", m-def, m-old, m-user}の 8 状態。控え（model-pin）は{無い, m-def, m-old}、カタログの既定は{無い, m-def, m-new}、settings.json の形は{ファイル, dotfiles へのリンク}。控えと違うか控えの無い、空でない文字列の model は書き換えなかった。リンクはリンクのまま残り、権限（640）と model 以外の値は変わらなかった。model を書いたのは 30 通りで、そのうち控えと同じ値（既知の場合）が 6 通り | `$ART/results-model.jsonl`、`formal/repro/S16-pin-indistinguishable.sh` | model_plan 354〜365 行、apply_model_plan、real_path。README「/model と effort」に、控えと同じモデルを選ぶと見分けられないと書いてある | 反例（既知）。`formal/repro/S16-pin-indistinguishable.sh` は終了コード 1。settings.json の model が m-old で控えも m-old のとき、カタログの既定が m-new に変わると、cam は model を m-new に書き換える |
-| S17 | 有界検査（書く先がホームのときは、何も書かないのが仕様） | trust.sh で `cam trust` を 7776 回走らせた。木は R/a/b/c（深さ3）で、各ノードの .git を{無し, フォルダ, ファイル}にした（81 通り）。ホームの位置は{木の外, R, R/a, R/a/b}、HOME の書き方は{/var/folders のままのパス, 物理パス}、cwd は 4 ノード全部、前もって信頼済みのフォルダは{無し, 大元だけ R/a, p1 だけ R/a/b/c}。期待値は cam の外で作った（cwd の物理パスから / まで上へたどり、.git で止めた範囲）。範囲が既に信頼済みのファイルは変えないこと、そうでないファイルには projects[書く先] の信頼だけを足すこと、ホームの信頼を新しく書かないこと、ログインしていない p3 に .claude.json を作らないことを見た。書く先か cwd がホームになる回は、どのファイルも変えないことを見た | `$ART/results-trust17.jsonl` | trust_cwd 600〜647 行。Claude Code が信頼を探す範囲（上へたどり、.git で止まる）は cam のコメント（Claude Code 2.1.332）に従った。Claude Code 本体の動きとは突き合わせていない | |
+| S17 | 有界検査（書く先がホームでないとき）、反例（ホームに .git があり、その下の git でないフォルダで起動したとき。仕様どおりの例外かは確認が要る） | trust.sh で `cam trust` を 7776 回走らせた。木は R/a/b/c（深さ3）で、各ノードの .git を{無し, フォルダ, ファイル}にした（81 通り）。ホームの位置は{木の外, R, R/a, R/a/b}、HOME の書き方は{/var/folders のままのパス, 物理パス}、cwd は 4 ノード全部、前もって信頼済みのフォルダは{無し, 大元だけ R/a, p1 だけ R/a/b/c}。期待値は cam の外で作った（cwd の物理パスから / まで上へたどり、.git で止めた範囲）。範囲が既に信頼済みのファイルは変えないこと、そうでないファイルには projects[書く先] の信頼だけを足すこと、ホームの信頼を新しく書かないこと、ログインしていない p3 に .claude.json を作らないことを見た。7776 回とも期待どおりだった。書いたのは 5910 回。cwd がホーム自身の 1458 回は何も書かない（cam のコメントと Claude Code の動きのとおり）。cwd はホームでないが、いちばん近い .git がホームにある 408 回も何も書かず、そのとき範囲は信頼済みにならない | `$ART/results-trust17.jsonl`、`formal/repro/S17-home-git-root.sh` | trust_cwd 600〜647 行。621 行の `[[ "$key" == "$home" ]] && return 0` が、書く先がホームのときに何も書かずに戻る。Claude Code が信頼を探す範囲（上へたどり、.git で止まる）は cam のコメント（Claude Code 2.1.332）に従った。Claude Code 本体の動きとは突き合わせていない | `formal/repro/S17-home-git-root.sh` は終了コード 1。~/.git があるとき ~/proj で `cam trust` を走らせても、大元にも ceo にも projects の鍵が増えず、範囲（~/proj、~）のどこも信頼済みにならない。ホームの信頼を書かないことと、範囲のどこかを信頼済みにすることは、この入力では両立しない |
 
 ## S7・S8 の値の比べ方
 
@@ -67,6 +69,9 @@ S2・S7・S16 は、範囲の一部で有界検査が通り、残りの範囲で
 - S1・S7 は、ロックを取れた同期だけを見た。ロックを取れないときの動き（S2 の反例）と、書き込みの重なり（S10〜S12）は別の担当
 - 変更時刻が同じときの勝ち負けは範囲外。秒単位でずらした
 - Claude Code が githubRepoPaths や projects をオブジェクト以外の形で書くことがあるかは確かめていない（S7 の反例は、その形があったときの話）
+- links.sh は1回に1つの名前しか置いていない。同じ秒に2つの名前を adopt する組み合わせ（.cam-replaced/<時刻>/ が同じになる）は見ていない
+- run.sh を `--quick` でなく通しで流したことはない。各スクリプトを別々に1回ずつ流し、`run.sh --quick` で数え直しただけ
+- cam の実行回数は、親の目安（数千回）を超えた（cam sync 約 9700 回、cam trust 7776 回）
 - .claude.json がリンク（dotfiles など）のとき、sync_claude_json の mv はリンクを実体のファイルに置き換えるように読める。コードを読んだだけで、試していない（担当の ID の外）
 
 ## 道具
@@ -88,4 +93,4 @@ S2・S7・S16 は、範囲の一部で有界検査が通り、残りの範囲で
 | `formal/sync/trust.sh` | S17 |
 | `formal/sync/s15.sh` | S15 の書き込み箇所の一覧と順序、権限 |
 | `formal/sync/mutants.sh` | 変異試験 |
-| `formal/repro/S2-lockless-mcp-loss.sh` ほか `S5-*`、`S6-*`、`S7-*`、`S14-*`（3本）、`S16-*` | 反例の再現。不具合ありで 1、直れば 0、準備の失敗で 2 |
+| `formal/repro/S2-lockless-mcp-loss.sh` ほか `S5-*`、`S6-*`、`S7-*`、`S14-*`（3本）、`S16-*`、`S17-*` | 反例の再現。不具合ありで 1、直れば 0、準備の失敗で 2 |

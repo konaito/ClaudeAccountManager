@@ -4,7 +4,8 @@
 #   1 = RESULT.md と違う（新しい落ち方が出た、既知の反例が消えた、ケース数が合わない）
 #   2 = 中断（偽 HOME を作れない、cam の中身が 00d59a1 と違う）
 # 使い方: formal/sync/run.sh [--quick]   --quick は sweep を流さず、$ART にある前回の結果を数え直す
-# 並列数は CAM49_JOBS（既定 8）。全部で約 7000 回の cam sync と約 7800 回の cam trust を走らせる（10 並列で約 25 分）。
+# 並列数は CAM49_JOBS（既定 8）。cam sync を約 9700 回（4250 ケース×2回、3回目 447 回、links 528 回、再現と変異試験）、
+# cam trust を 7776 回走らせる。通しの時間は測っていない（個別に流したときは sweep 全体で約 15 分、trust.sh で約 15 分、10 並列）。
 set -u
 . "$(dirname "$0")/lib.sh"
 check_cam_sha
@@ -80,7 +81,7 @@ if [[ -f "$f" ]]; then
     [[ "$pa" == 0 ]] || bad "links: 相対リンク以外で PER_ACCOUNT のリンクが残った（$pa 件）"
     kept=$(jq -c 'select(any(.fails[]; startswith("S14-kept-link:")) and .profile != "link-elsewhere")' "$f" | wc -l | tr -d ' ')
     [[ "$kept" == 0 ]] || bad "links: 元がリンクでないのに S14-kept-link（$kept 件）"
-    echo "   links  $(wc -l <"$f" | tr -d ' ') 件  S14-kept-link $(jq -c 'select(any(.fails[]; startswith("S14-kept-link:")))' "$f" | wc -l | tr -d ' ') 件  S14-pa-link $(jq -c 'select(any(.fails[]; startswith("S14-pa-link:")))' "$f" | wc -l | tr -d ' ') 件  .cam-replaced で止まる $(jq -c 'select(.name == ".cam-replaced" and (.fails | length) > 0)' "$f" | wc -l | tr -d ' ') 件"
+    echo "   links  $(wc -l <"$f" | tr -d ' ') 件  S14-kept-link $(jq -c 'select(any(.fails[]; startswith("S14-kept-link:")))' "$f" | wc -l | tr -d ' ') 件  S14-pa-link $(jq -c 'select(any(.fails[]; startswith("S14-pa-link:")))' "$f" | wc -l | tr -d ' ') 件  .cam-replaced で止まる $(jq -c 'select(.name == ".cam-replaced" and any(.fails[]; startswith("EXIT")))' "$f" | wc -l | tr -d ' ') 件"
 else
     bad "links: 結果が無い"
 fi
@@ -90,24 +91,27 @@ f="$ART/results-trust17.jsonl"
 if [[ -f "$f" ]]; then
     n=$(jq -c 'select((.fails | length) > 0)' "$f" | wc -l | tr -d ' ')
     [[ "$n" == 0 ]] || bad "trust17: $n 回落ちた"
-    echo "   trust17 $(wc -l <"$f" | tr -d ' ') 回  書いた $(jq -c 'select(.wrote > 0)' "$f" | wc -l | tr -d ' ') 回  ホームの例外 $(jq -c 'select(.home_exception)' "$f" | wc -l | tr -d ' ') 回"
+    # 書かなかった回を2つに分ける。cwd がホーム自身の回と、cwd はホームでないが書く先（いちばん近い .git）がホームの回（S17 の反例）
+    ch='(.home == "R" and .cwd == 0) or (.home == "a" and .cwd == 1) or (.home == "b" and .cwd == 2)'
+    echo "   trust17 $(wc -l <"$f" | tr -d ' ') 回  書いた $(jq -c 'select(.wrote > 0)' "$f" | wc -l | tr -d ' ') 回  cwd がホーム $(jq -c "select($ch)" "$f" | wc -l | tr -d ' ') 回  書く先がホーム（S17 の反例）$(jq -c "select(.home_exception and (($ch) | not))" "$f" | wc -l | tr -d ' ') 回"
 else
     bad "trust17: 結果が無い"
 fi
 
 echo
 echo "== S15"
-"$SYNC_DIR/s15.sh" | grep -v '^  ' || bad "s15.sh が落ちた"
+"$SYNC_DIR/s15.sh" | grep -v '^  '
+[[ ${PIPESTATUS[0]} == 0 ]] || bad "s15.sh が落ちた"
 
 echo
 echo "== 反例の再現（不具合ありの 1 を期待）"
 for r in S2-lockless-mcp-loss S5-fresh-ledger-rewrite S6-explicit-null-need S7-nonobject-githubRepoPaths S16-pin-indistinguishable \
-         S14-foreign-link-kept S14-relative-per-account-link S14-cam-replaced-in-master; do
+         S14-foreign-link-kept S14-relative-per-account-link S14-cam-replaced-in-master S17-home-git-root; do
     s="$ROOT/formal/repro/$r.sh"
     [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
     "$s" >"$ART/repro-$r.out" 2>&1; e=$?
-    echo "   $r: 終了コード $e（$(tail -1 "$ART/repro-$r.out")）"
-    [[ $e == 1 ]] || bad "$r: 終了コード $e（1 を期待）"
+    echo "   $r: 終了コード ${e}（$(tail -1 "$ART/repro-$r.out")）"
+    [[ $e == 1 ]] || bad "$r: 終了コード ${e}（1 を期待）"
 done
 
 echo
