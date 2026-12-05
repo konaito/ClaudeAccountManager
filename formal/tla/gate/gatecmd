@@ -1,0 +1,40 @@
+#!/bin/bash
+# cam49-gate: 本物のコマンドの前で合図のファイルを待つだけの偽物（find、mkdir、rmdir、mktemp、chmod の名前でリンクして使う）。
+# 結果は本物のまま返す。時刻をずらすだけで、引数も標準入出力も変えない。
+# GATE_DIR が無いか、どの引数にも GATE_MATCH が含まれないときは、何もせずに本物を呼ぶ。
+# 合う呼び出しは「<GATE_ID>.<名前>.<回数>」を鍵に、GATE_DIR/log へ時刻つきで start と end を残す。
+# GATE_DIR/wait.<鍵> があれば、その中に1行ずつ書いたファイル名が GATE_DIR にそろうまで待つ（GATE_TIMEOUT 秒で打ち切り、timeout を記録）。
+# 始めに GATE_DIR/start.<鍵>、終わりに GATE_DIR/done.<鍵> を作る。
+name=${0##*/}
+real=""
+for d in /bin /usr/bin /usr/sbin /sbin; do
+    [[ -x "$d/$name" ]] && { real="$d/$name"; break; }
+done
+[[ -n "$real" ]] || { echo "cam49-gate: 本物の $name が無い" >&2; exit 127; }
+hit=0
+if [[ -n "${GATE_DIR:-}" && -n "${GATE_MATCH:-}" ]]; then
+    for a in "$@"; do [[ "$a" == *"$GATE_MATCH"* ]] && { hit=1; break; }; done
+fi
+[[ $hit == 1 ]] || exec "$real" "$@"
+now() { /usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+id=${GATE_ID:-x}
+cf="$GATE_DIR/count.$id.$name"
+n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$cf"
+key="$id.$name.$n"
+echo "$(now) start $key $*" >>"$GATE_DIR/log"
+: >"$GATE_DIR/start.$key"
+if [[ -f "$GATE_DIR/wait.$key" ]]; then
+    limit=$(( ${GATE_TIMEOUT:-8} * 20 ))
+    while IFS= read -r w; do
+        [[ -n "$w" ]] || continue
+        i=0
+        while [[ ! -e "$GATE_DIR/$w" ]]; do
+            (( i++ >= limit )) && { echo "$(now) timeout $key waiting $w" >>"$GATE_DIR/log"; break; }
+            /bin/sleep 0.05
+        done
+    done <"$GATE_DIR/wait.$key"
+fi
+"$real" "$@"; rc=$?
+echo "$(now) end $key rc=$rc" >>"$GATE_DIR/log"
+: >"$GATE_DIR/done.$key"
+exit $rc
