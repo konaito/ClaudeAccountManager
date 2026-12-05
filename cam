@@ -1269,9 +1269,12 @@ US=$'\037'
 JSON_FACTS="" JSON_FACTS_LOADED=0 SETTINGS_FACTS="" SETTINGS_FACTS_LOADED=0 FACT=""
 # 前の読み方（1つずつ）と同じ式。json_fact と account_of の読み直しにも使う
 JQ_OMD='.orgModelDefaultCache // null | if . == null then "" else "1" end'
+# settings の「model、env.ANTHROPIC_MODEL、agent の有無」を1行に出す。読む側は split_tab3（IFS=$'\t'）で分けるので、
+# 空の列があると続くタブが1つにまとめられて列がずれる（issue #62。agent だけの settings でモデルが「1」になっていた）。
+# どの列も頭に x を付けて空にしない。読む側（model_of_account_v）で x を1つ落とす
 JQ_SETTINGS='if type == "object" then
     [(.model | strings) // "", (.env | objects | .ANTHROPIC_MODEL | strings) // "", (if has("agent") then "1" else "" end)]
-    else ["", "", ""] end | @tsv'
+    else ["", "", ""] end | map("x" + .) | @tsv'
 
 # コマンドの名前（collect_usage の行の1列目）ごとの設定ディレクトリと .claude.json を、ROW_DIRS と ROW_JSONS に並べる
 row_paths() {
@@ -1421,7 +1424,7 @@ model_of_account_v() {
             esac
             settings_fact "$f"
             split_tab3 "$FACT"
-            m=$T1 a=$T2 st=$T3
+            m=${T1#x} a=${T2#x} st=${T3#x}
             if [[ -n "${a:-}" && -z "$e" ]]; then e="$a"; src="$label の env"; fi
             [[ -n "${st:-}" ]] && ag="$label"
             if [[ -n "${m:-}" && -z "$model" ]]; then model="$m"; label_model="$label"; fi
