@@ -41,7 +41,7 @@ MCP を消すときは `~/.claude.json` から消します（`env -u CLAUDE_CONF
 - ホームフォルダは書きません。Claude Code もホームの信頼は記録しないためです
 - 読めないファイルには書きません。書くときは一時ファイルに書いてから置き換えます
 
-起動用コマンドは `cam sync` を呼ぶので、どれかのプロファイルを起動すると、前の版の cam が作った起動用コマンドを今の形に作り直します。作り直すのは、2行目の説明が cam の形のものだけです。
+起動用コマンドは `cam sync` を呼ぶので、どれかのプロファイルを起動すると、前の版の cam が作った起動用コマンドを今の形に作り直します。作り直すのは、2行目の説明が cam の形のものだけです。作り直すときはファイルを丸ごと書き直すので、起動用コマンドに手で足した行は消えます。`~/.cam/bin` の起動用コマンドには、手で行を足さないでください。2行目を cam の形にした自作のスクリプトも、同じように作り直します。
 
 動いているセッションは、起動したときに読んだ設定のままです。同期した内容は、そのアカウントを次に起動したときに使われます。同時に起動した cam が `~/.claude.json` を書き合わないよう、同期は `~/.cam/.sync.lock` で1つずつにします。ロックを取った cam は、ロックの中に自分の pid を書きます。ロックを消すのは、止まった cam の残りと分かったときだけです。
 
@@ -416,6 +416,8 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます
+- 過去に直した不具合は、`tests/property/` で property test にしてあります（issue #48）。一覧は `tests/property/bugs.toml` で、1行が壊れていた性質1つです。cam の試験は hypothesis で入力を作り、一時 HOME と PATH の先頭の偽の `security`・`curl`・`claude`・`launchctl` で動かします。走らせ方は `uv run --project tests/property pytest tests/property` です。CamBar の試験は `tests/property/cambar/run.sh --tree .` です。`HYPOTHESIS_PROFILE=thorough` を付けると、1つの試験で200通りの入力を試します
+- 直す前の版で落ちることは、`uv run --project tests/property python tests/property/before_after.py [ID ...]` で確かめます。直したコミットの親を `git archive` で一時ディレクトリに取り出し、同じ試験を走らせます。checkout はしません。ログは本体の checkout の `artifacts/issue-48/` に残ります
 - 起動用コマンドの前段（`cam trust` と `cam sync`）の時間は、`bench/launch_prefix.sh [回数] [比べる版]` で測ります。本物の設定を一時 HOME に写して、2つの版を交互に走らせます
 
 共通にするファイルの一覧は [ccd](https://github.com/Nael-Nathanael/ccd)（MIT）を参考にしました。

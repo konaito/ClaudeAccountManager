@@ -1,0 +1,16 @@
+[project]
+name = "cam-property-tests"
+version = "0"
+description = "cam の過去の不具合を property test にしたもの（issue #48）"
+requires-python = ">=3.11"
+dependencies = [
+    "hypothesis>=6.170",
+    "pytest>=8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-p no:cacheprovider"
