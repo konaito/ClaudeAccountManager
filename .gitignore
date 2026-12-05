@@ -3,3 +3,4 @@ profiles/
 .env
 menubar/.build/
 artifacts/
+__pycache__/
