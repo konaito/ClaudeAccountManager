@@ -1823,11 +1823,11 @@ proc_field() {
 }
 
 # claude の引数（ps の表示）から、権限の指定だけを JSON の配列で出す。
-# ps の表示は引数を空白でつないだ文字で、引用は残らない。プロンプトの中に同じ文字があっても権限として拾わないよう、
-# 引数の頭から、オプションとその値が並んでいる間だけ読む。オプションでない語が出たら、そこで読むのをやめる。
-# 次の語を値として飛ばすのは、値が1語だと分かっているオプションだけ。文を取るオプション（--append-system-prompt、
-# --name など）の値は、オプションでない語として扱い、そこで読むのをやめる。
-# 拾い損ねたときは権限を付けずに再開するだけで、前より強い権限にはならない。
+# ps の表示は引数を空白でつないだ文字で、引数の区切りが残らない。--debug-file "/tmp/x --dangerously-skip-permissions" と
+# --debug-file /tmp/x --dangerously-skip-permissions は同じ表示になり、値の中の語とオプションを区別できない（issue #57）。
+# そこで、claude の直後に権限の指定が続いている間だけ読み、ほかの語が出たらそこで読むのをやめる。
+# --permission-mode の値に空白を入れると claude が不正な値として起動を断るので、2語の形も読んでよい。
+# 権限の指定がほかのオプションの後ろにある起動は、権限を付けずに再開する（前より強い権限にはならない）。
 perm_of_args() {
     local -a w=() out=()
     local i t
@@ -1843,9 +1843,6 @@ perm_of_args() {
                 esac ;;
             --permission-mode=acceptEdits|--permission-mode=auto|--permission-mode=bypassPermissions|--permission-mode=default|--permission-mode=dontAsk|--permission-mode=plan)
                 out+=("$t") ;;
-            --model|--settings|--resume|-r|--session-id|--effort|--fallback-model|--add-dir|--mcp-config|--plugin-dir|--debug-file|--agent|--setting-sources)
-                [[ -z "${w[i+1]:-}" || "${w[i+1]}" == -* ]] || i=$((i + 1)) ;;
-            -*) ;;
             *) break ;;
         esac
     done
