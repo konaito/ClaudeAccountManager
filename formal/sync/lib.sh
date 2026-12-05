@@ -1,0 +1,83 @@
+#!/bin/bash
+# formal/sync の共通部分。偽の HOME を作り、本物に触る経路（PATH の claude・security、Keychain、API、ps）をふさぐ。
+# source して使う。cam は書き換えない。
+SYNC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$SYNC_DIR/../.." && pwd)
+# 変異試験（mutants.sh）のときだけ、壊した写しを CAM49_CAM で渡す
+CAM="${CAM49_CAM:-$ROOT/cam}"
+# 00d59a1 の cam の sha256。並行する子が worktree の cam を書き換えたら、検査の対象が変わるので中断する
+CAM_SHA_EXPECTED=a2ff1e9854876e493f3fa8d6e4ea3a1894d02851d0a0133ad2fe524d69ea5df0
+ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
+# 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
+export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"
+
+abort() { echo "中断: $*" >&2; exit 2; }
+
+check_cam_sha() {
+    local s
+    s=$(shasum -a 256 "$CAM" | cut -d' ' -f1)
+    [[ "$s" == "$CAM_SHA_EXPECTED" ]] || abort "cam の中身が 00d59a1 と違う（${s}）"
+}
+
+# new_home [<HOME にするパスの形>]。$T（一時ディレクトリ、物理パス）と HOME を作る。
+# 形を "logical" にすると、HOME を /var/folders/...（/private/var へのリンクを含むパス）のまま渡す。
+new_home() {
+    local form="${1:-physical}" tmproot
+    T=$(mktemp -d)
+    [[ "$form" == logical ]] || T=$(cd "$T" && pwd -P)
+    export HOME="$T/home"
+    mkdir -p "$HOME/.claude" "$HOME/.cam/profiles" "$T/fakebin"
+    tmproot=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+    local phys
+    phys=$(cd "$T" && pwd -P)
+    [[ "$HOME" != "$CAM49_REAL_HOME" && "$phys" == "$tmproot"/* ]] || abort "HOME が一時ディレクトリではない: $HOME"
+    for c in claude security; do
+        printf '#!/bin/sh\n# cam49-fake-%s\necho "$0 $*" >>"%s/fake-calls"\nexit 44\n' "$c" "$T" >"$T/fakebin/$c"
+        chmod +x "$T/fakebin/$c"
+    done
+    local jqdir
+    jqdir=$(dirname "$(command -v jq)")
+    export PATH="$T/fakebin:$jqdir:/usr/bin:/bin:/usr/sbin:/sbin"
+    case ":$PATH:" in *":$CAM49_REAL_HOME/.cam/bin:"*) abort "PATH に本物の ~/.cam/bin が残っている" ;; esac
+    [[ "$(command -v claude)" == "$T/fakebin/claude" ]] || abort "claude が偽物を指していない: $(command -v claude)"
+    [[ "$(command -v security)" == "$T/fakebin/security" ]] || abort "security が偽物を指していない"
+    export CAM_TEST_KEYCHAIN="$T/keychain-none"
+    export CAM_TEST_USAGE="$T/usage-none"
+    export CAM_TEST_API="$T/api-none"
+    export CAM_TEST_PS="$T/ps-none"
+    export CAM_TEST_MANAGED_SETTINGS="$T/managed-none.json"
+    unset CLAUDE_CONFIG_DIR
+}
+
+# cam の関数を、いまの HOME で読み込む（末尾の case より前だけ）。サブシェルの中で呼ぶこと
+source_cam() {
+    # /bin/bash 3.2 は source <(...) を読めないので、一時ファイルに切り出してから読む
+    # sweep.sh が切り出した写しがあればそれを読む（ケースごとに切り出すと遅い）
+    local fn="${CAM49_FUNCS:-}"
+    if [[ -z "$fn" || ! -f "$fn" ]]; then
+        fn=$(mktemp "${TMPDIR:-/tmp}/cam49-funcs.XXXXXX")
+        sed '/^case "\${1:-}" in$/,$d' "$CAM" >"$fn"
+    fi
+    # shellcheck disable=SC1090
+    source "$fn"
+    [[ "$fn" == "${CAM49_FUNCS:-}" ]] || rm -f "$fn"
+    set +e
+    [[ "$MASTER_JSON" == "$HOME/.claude.json" && "$HOME" != "$CAM49_REAL_HOME" ]] || abort "source した cam が偽 HOME を見ていない: $MASTER_JSON"
+}
+
+# 偽 HOME の下のファイルとリンクの、パス・inode・変更時刻・権限・中身の一覧。フォルダは数えない
+# （同期のロックの mkdir・rmdir で ~/.cam の変更時刻は毎回変わるため）
+snapshot() {
+    local root="${1:-$HOME}"
+    # stat と shasum をまとめて1回ずつ起動する（ファイルごとに起動すると遅い）
+    (cd "$root" && {
+        find . \( -type f -o -type l \) ! -path './.cam/.sync.lock*' -exec stat -f '%N %Sp %i %Fm %Y' {} + | awk '{print $1, "S", $0}'
+        find . -type f ! -path './.cam/.sync.lock*' -exec shasum -a 256 {} + | awk '{print $2, "H", substr($1, 1, 16)}'
+    } | sort)
+}
+
+# cam の SHARED_CONFIG_KEYS（JSON の配列）
+shared_keys() {
+    [[ -n "${CAM49_KEYS:-}" ]] && { printf '%s' "$CAM49_KEYS"; return; }
+    ( source_cam; printf '%s' "$SHARED_CONFIG_KEYS" | jq -c . )
+}
