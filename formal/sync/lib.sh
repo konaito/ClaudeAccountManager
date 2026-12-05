@@ -5,8 +5,9 @@ SYNC_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$SYNC_DIR/../.." && pwd)
 # 変異試験（mutants.sh）のときだけ、壊した写しを CAM49_CAM で渡す
 CAM="${CAM49_CAM:-$ROOT/cam}"
-# 00d59a1 の cam の sha256。並行する子が worktree の cam を書き換えたら、検査の対象が変わるので中断する
-CAM_SHA_EXPECTED=a2ff1e9854876e493f3fa8d6e4ea3a1894d02851d0a0133ad2fe524d69ea5df0
+# 検査の対象の cam の sha256。並行する子が worktree の cam を書き換えたら、検査の対象が変わるので中断する
+# 00d59a1 の cam は a2ff1e98…5df0。今の値は main（ad51836、#47 と #63）を取り込んだ後の cam のもの。cam を直したら、流し直す前にここを直す
+CAM_SHA_EXPECTED=642d8decfc7a91fc5cd39878d9792a0f35b9a88322b25bc5cac2b4d7e248e6b4
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"
@@ -16,7 +17,7 @@ abort() { echo "中断: $*" >&2; exit 2; }
 check_cam_sha() {
     local s
     s=$(shasum -a 256 "$CAM" | cut -d' ' -f1)
-    [[ "$s" == "$CAM_SHA_EXPECTED" ]] || abort "cam の中身が 00d59a1 と違う（${s}）"
+    [[ "$s" == "$CAM_SHA_EXPECTED" ]] || abort "cam の中身が CAM_SHA_EXPECTED と違う（${s}）"
 }
 
 # new_home [<HOME にするパスの形>]。$T（一時ディレクトリ、物理パス）と HOME を作る。

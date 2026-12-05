@@ -1,6 +1,6 @@
 # 同期の不変条件 S1〜S9、S13〜S17 の判定（issue #49）
 
-対象は worktree の `cam`（sha256 `a2ff1e98…5df0`、00d59a1 と同じ中身）。本物の cam を偽の HOME で走らせる有界検査で調べた。`formal/sync/run.sh` が全部を流し直し、この表のとおりなら終了コード 0 を返す。証拠の置き場は `/Users/konaito/Documents/cam/artifacts/issue-49/sync/`（以下 `$ART`）とする。
+対象は worktree の `cam`（sha256 `a2ff1e98…5df0`、00d59a1 と同じ中身）。main（ad51836、#47 と #63）を取り込んだ後の `cam`（sha256 `642d8dec…48e6b4`）でも、2026-12-05 に `formal/run_all.sh sync` で全部を流し直し、この表のとおり終了コード 0 だった（1476 秒）。00d59a1 で流したときの証拠は `artifacts/issue-49/sync-00d59a1/` に写した。下の行番号は 00d59a1 の cam のもの。本物の cam を偽の HOME で走らせる有界検査で調べた。`formal/sync/run.sh` が全部を流し直し、この表のとおりなら終了コード 0 を返す。証拠の置き場は `/Users/konaito/Documents/cam/artifacts/issue-49/sync/`（以下 `$ART`）とする。
 
 ## 担当 14 件のまとめ
 
