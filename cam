@@ -1852,13 +1852,16 @@ perm_of_args() {
     if [[ ${#out[@]} -eq 0 ]]; then echo '[]'; else printf '%s\n' "${out[@]}" | jq -R . | jq -sc .; fi
 }
 
-# ~/.claude/sessions/<claude の pid>.json の「kind entrypoint」を出す。読めなければ何も出さない。
+# ~/.claude/sessions/<claude の pid>.json の kind が interactive で entrypoint が cli なら 1、違えば 0 を出す。読めなければ何も出さない。
+# 比べるのは jq の中。前は「kind entrypoint」の文字を $(...) で受けて比べていたので、末尾の改行が落ち、
+# entrypoint が "cli\n" のセッションも cli とみなしていた（issue #53）。
 # 起動時の SessionStart は、Claude Code がこのファイルを書く前に走る（2.1.334 では、hook が始まった時点でファイルは無く、
 # 0.04〜0.11 秒後に現れた）。読めるまで 0.1 秒おきに RE_WAIT 回まで待つ。/clear と /resume のときは既にあるので待たない。
 re_session_kind() {
     local f="$MASTER/sessions/$1.json" i=0 v
     while :; do
-        v=$(jq -r 'select(type == "object" and (.kind | type) == "string") | "\(.kind) \(.entrypoint // "")"' "$f" 2>/dev/null) || v=""
+        v=$(jq -r 'select(type == "object" and (.kind | type) == "string")
+            | if .kind == "interactive" and .entrypoint == "cli" then "1" else "0" end' "$f" 2>/dev/null) || v=""
         [[ -n "$v" || $i -ge $RE_WAIT ]] && break
         i=$((i + 1))
         sleep 0.1
@@ -1891,7 +1894,7 @@ re_record() {
     [[ "$stty" == "$tty" ]] || return 0
     start=$(proc_field "$shell" lstart)
     [[ -n "$start" ]] || return 0
-    [[ "$(re_session_kind "$pid")" == "interactive cli" ]] || return 0
+    [[ "$(re_session_kind "$pid")" == 1 ]] || return 0
     perm=$(perm_of_args "$(proc_field "$pid" args)")
     line=$(jq -cn --arg id "$id" --arg cwd "$cwd" --arg tr "$tr" --arg start "$start" \
         --argjson at "$(date +%s)" --argjson shell "$shell" --argjson claude "$pid" --argjson perm "$perm" \
