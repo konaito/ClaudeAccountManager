@@ -91,6 +91,16 @@ for k in "${KINDS[@]}"; do
     echo "$k 壁時計: $(awk -v k="$k" '$1 == k {print $2}' "$tmp/out" | med_range)"
     echo "$k CPU: $(awk -v k="$k" '$1 == k {sub("cpu=", "", $3); print $3}' "$tmp/out" | med_range)"
 done
+# 負荷で変わらない数として、1回ぶんで jq を起動した回数を数える（時間は測らない）
+JQ=$(command -v jq)
+mkdir -p "$tmp/countbin"
+printf '#!/bin/sh\necho x >>"%s/jq.count"\nexec "%s" "$@"\n' "$tmp" "$JQ" >"$tmp/countbin/jq"
+chmod +x "$tmp/countbin/jq"
+for k in read_json collect usage_rows usage; do
+    : >"$tmp/jq.count"
+    PATH="$tmp/countbin:$PATH" run $k >/dev/null
+    echo "$k: jq を $(wc -l <"$tmp/jq.count" | tr -d ' ')回起動"
+done
 errors=$(grep -c ERR "$tmp/out")
 echo "失敗: ${errors}回"
 [[ $errors == 0 ]]
