@@ -2,7 +2,7 @@
 # 起動用コマンドの前段（cam trust と cam sync <名前>）の時間を、2つの版の cam で交互に測る（issue #26）。
 # 一時 HOME の作り方は bench/fake_home.sh にある。本物には書かない。
 # 使い方: bench/launch_prefix.sh [回数=15] [比べる版=origin/main] [名前=ceo]
-#   出力: 1行に「old|new 壁時計のミリ秒 cpu=CPU のミリ秒」。最後に版ごとの中央値と範囲と失敗の数。失敗が1つでもあれば終了コード 1。
+#   出力: 1行に「old|new 壁時計のミリ秒 cpu=CPU のミリ秒」。最後に版ごとの中央値と範囲、jq を起動した回数、失敗の数。失敗が1つでもあれば終了コード 1。
 #   時刻は perl で取るので、1回あたり約10msの起動分を両方に含む。
 set -u
 N="${1:-15}" REF="${2:-origin/main}" NAME="${3:-ceo}"
@@ -44,6 +44,17 @@ done | tee "$tmp/out"
 for v in old new; do
     echo "$v 壁時計: $(awk -v v="$v" '$1 == v {print $2}' "$tmp/out" | med_range)"
     echo "$v CPU: $(awk -v v="$v" '$1 == v {sub("cpu=", "", $3); print $3}' "$tmp/out" | med_range)"
+done
+# 負荷で変わらない数として、1回ぶんで jq を起動した回数を数える（時間は測らない）
+JQ=$(command -v jq)
+mkdir -p "$tmp/countbin"
+printf '#!/bin/sh\necho x >>"%s/jq.count"\nexec "%s" "$@"\n' "$tmp" "$JQ" >"$tmp/countbin/jq"
+chmod +x "$tmp/countbin/jq"
+for v in old new; do
+    [[ $v == old ]] && c="$OLD" || c="$NEW"
+    : >"$tmp/jq.count"
+    PATH="$tmp/countbin:$PATH" run "$c" >/dev/null
+    echo "$v: jq を $(wc -l <"$tmp/jq.count" | tr -d ' ')回起動"
 done
 errors=$(grep -c ERR "$tmp/out")
 echo "失敗: ${errors}回"
