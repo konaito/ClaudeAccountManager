@@ -23,7 +23,16 @@ cam 5つ以上と MaxTries=3 以上は調べていない。
 
 本物の cam での再現（各10回、artifacts/issue-77/repro10/）:
 
-{{REPRO_TABLE}}
+`formal/tla/gate/repeat.sh 10 <証拠> <スクリプト...>` で流した。打ち切り（待ちが8秒で打ち切られた回）は3つの版の全部の回で0。
+
+| 再現 | #72 より前（8c1b562） | #72（7381f8d） | #77 で直した cam |
+|---|---|---|---|
+| S10-release-window-double-holder（#77、新規） | 1 が10回 | 1 が10回 | 0 が10回 |
+| S10-holdover-double-holder | 1 が10回 | 0 が10回 | 0 が10回 |
+| S10-stale-lock-double-holder | 1 が10回 | 0 が10回 | 0 が10回 |
+| S11-stale-lock-race | 1 が10回 | 0 が10回 | 0 が10回 |
+
+S10-holdover は、以前は 7381f8d の cam で10回中9回が 1 だった（#77）。A が pid を消した後で touch していたためで、今はそれを S10-release-window が受け持つ。
 
 再現の判定（formal/tla/gate/holders.sh）は、ロックの名前を手放す歩みを rmdir "$lock" だけでなく mv "$lock" でも数えるように変えた。直した cam は mv で名前を手放し、その後の rm -rf は変えた先の名前に対して行うため。直す前の cam の手放しは rmdir "$lock" なので、判定は前と同じになる。
 待ちが打ち切られた回は、終了コード 2（中断）にした（前は 0 か 1 に数えていた）。S10-stale、S10-holdover、S11 の合図は、#72 より前・#72・直した cam のどれでも同じ並びに決め打ちになるよう置き直した（各スクリプトの冒頭に書いた）。
