@@ -258,7 +258,7 @@ sync_lock_release() {
 sync_all_claude_json() {
     local self="$1" lock="$CAM_HOME/.sync.lock" i got=0 plan
     # 同期を始めたときの台帳。プロファイルにだけある MCP を消すか残すかを、これで決める（sync_claude_json）
-    SYNC_LEDGER_AT_START='[]'
+    SYNC_LEDGER_AT_START='[]' SYNC_SHARE_SKIPPED=0
     [[ -f "$MCP_LEDGER" ]] && { SYNC_LEDGER_AT_START=$(<"$MCP_LEDGER") || SYNC_LEDGER_AT_START='[]'; } 2>/dev/null
     sync_lock_clear_stale "$lock"
     for ((i = 0; i < 50; i++)); do
@@ -507,7 +507,8 @@ apply_sync_plan() {
         [[ "$pj" == "$MASTER_JSON" && "$c" != null ]] && sync_claude_json "$HOME" null '[]' "$c"
     done
     # 控えは、書くファイルが無いときも、前と違えば書く（初回に全部がそろっていたときなど）。同じなら計画に出てこない
-    [[ $got == 1 && -n "$sl" ]] && write_share_ledger "$sl"
+    # 重なりで共通の値を当てられなかったファイルがあれば、控えは前のままにする（sync_claude_json）
+    [[ $got == 1 && -n "$sl" && $SYNC_SHARE_SKIPPED == 0 ]] && write_share_ledger "$sl"
     [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
     return 0
 }
@@ -640,7 +641,7 @@ trusted_dirs() {
 # 同じ名前で中身が違うときは大元が勝つ。ロックを取れた同期では、残す名前はもう大元へ取り込んであるので、結果は前の版と同じになる。
 # 書くときは replace_if_unchanged で、読んだ後に書き換わっていないかを確かめてから置き換える（issue #56）。
 # 書き換わっていたら読み直して、MCP と信頼済みフォルダを当て直す。共通の値（$4）は読み直す前の計画の値なので、
-# 当て直さずに次の同期に任せる（当てると、Claude Code が今書いた値を古い値で戻しうる）。
+# 当て直さずに次の同期に任せる（当てると、Claude Code が今書いた値を古い値で戻しうる）。そのときは SYNC_SHARE_SKIPPED を 1 にする。
 sync_claude_json() {
     local dir="$1" pj="$1/.claude.json" mcp trusted cur new raw had try rc share="${4:-null}" ledger
     if [[ $# -ge 3 ]]; then
@@ -676,7 +677,12 @@ sync_claude_json() {
         replace_if_unchanged "$pj" "$had" "$raw" "$(jq . <<<"$new")" || rc=$?
         case $rc in
             0) return 0 ;;
-            1) share=null ;;
+            1)
+                # 共通の値を当てられなかったので、この同期では控えを書かない（apply_sync_plan）。控えを書くと、
+                # 次の同期でこのファイルの古い値を「変えたもの」とみなし、全部に写してしまう
+                [[ "$share" == null ]] || SYNC_SHARE_SKIPPED=1
+                share=null
+                ;;
             *) die "$pj を書けませんでした" ;;
         esac
     done

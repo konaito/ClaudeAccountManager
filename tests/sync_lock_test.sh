@@ -105,4 +105,30 @@ check "重なり: 別のプロセスの書いた値が残り、cam の写す MCP
     "$(jq -c '[.numStartups, (.mcpServers | keys)]' "$P/ceo/.claude.json")" '[7,["a","added","b","c"]]'
 check "重なり: 一時ファイルを残さない" "$(ls "$P/ceo" | grep -c '\.cam\.')" 0
 
+# 6. 重なったファイルに共通の項目を当てられなかったときは、控えを書かない。書くと、次の同期で当てられなかったファイルの
+#    古い値を「変えたもの」とみなし、全部に写してしまう。cto で変えた theme は、次の同期で全部にそろう
+overlap_theme() {  # overlap_theme <書き手が ceo に書く jq の式>
+    reset
+    "$CAM" sync ceo >/dev/null 2>&1
+    jq '.theme = "light"' "$P/cto/.claude.json" >"$tmp/z" && /bin/mv "$tmp/z" "$P/cto/.claude.json"
+    G="$tmp/gate6.$RANDOM"; mkdir -p "$G"
+    printf '%s\n' writer.done >"$G/wait.A.chmod.1"
+    ( export GATE_DIR="$G" GATE_ID=A GATE_MATCH="$P/ceo/.claude.json.cam." PATH="$tmp/gatebin:$PATH"; "$CAM" sync cto >"$G/out.A" 2>&1; echo $? >"$G/rc.A" ) &
+    for ((i = 0; i < 200; i++)); do [[ -e "$G/start.A.chmod.1" ]] && break; sleep 0.05; done
+    [[ -e "$G/start.A.chmod.1" ]] || ng "共通の項目の重なり: cam が ceo の書き込みに来た"
+    jq "$1" "$P/ceo/.claude.json" >"$tmp/y" && /bin/mv "$tmp/y" "$P/ceo/.claude.json"
+    : >"$G/writer.done"
+    wait
+    "$CAM" sync ceo >/dev/null 2>&1
+}
+overlap_theme '.numStartups = 7'
+check "共通の項目の重なり: cto で変えた theme が、次の同期で大元・ceo・cto にそろう" \
+    "$(jq -r '.theme' "$HOME/.claude.json") $(jq -r '.theme' "$P/ceo/.claude.json") $(jq -r '.theme' "$P/cto/.claude.json")" "light light light"
+check "共通の項目の重なり: 書き手の値が残る" "$(jq -r '.numStartups' "$P/ceo/.claude.json")" 7
+# 書き手も theme を変えたときは、どちらが勝つかは変更時刻で決まる。3つが同じ値にそろい、元の値（無い）に戻らないことだけを見る
+overlap_theme '.numStartups = 7 | .theme = "dark"'
+t=$(jq -r '.theme' "$HOME/.claude.json")
+check "共通の項目の重なり（書き手も theme を変える）: 3つが同じ値にそろい、無い状態に戻らない" \
+    "$(jq -r '.theme' "$P/ceo/.claude.json") $(jq -r '.theme' "$P/cto/.claude.json") $([[ "$t" == light || "$t" == dark ]] && echo 新しい値 || echo "$t")" "$t $t 新しい値"
+
 exit $fail
