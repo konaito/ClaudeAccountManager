@@ -215,7 +215,7 @@ fix = "6b3043b"
 ref = "#21"
 on_main = true
 bug = "CamBar が、控えの値（cached）の行にトークンの期限切れの理由を出さなかった"
-property = "status cached で reason のあるコマンドは、メニューの中身にその reason が出る"
+property = "status cached で reason のあるコマンドは、そのコマンドを更新中（refreshing）でなければ、メニューの中身にその reason が出る"
 entrance = "CamBar の UsageView を ViewInspector で読む"
 fakes = "無し"
 files = ["menubar/Sources/CamBar"]
@@ -230,6 +230,7 @@ on_main = true
 bug = "CamBar が、判定できない（unknown）ときも全部上限のときも「なし」と出した"
 property = "best が無く choice が unknown なら、メニューバーのタイトルは「不明」で「なし」ではない"
 entrance = "CamBar の menuTitle"
+note = "直す前の版には menuTitle が無く（タイトルは AppDelegate の中で書いていた）、試験から呼べない。before は entrance_missing になる"
 fakes = "無し"
 files = ["menubar/Sources/CamBar"]
 lang = "swift"
@@ -317,6 +318,9 @@ property = "entrypoint が cli でないセッションは、cam re --record で
 entrance = "cam re --record"
 fakes = "一時 HOME、CAM_TEST_PID、CAM_TEST_PROCS、CAM_TEST_CLAUDE_PID"
 test = "tests/property/test_re.py::test_record_only_cli_entrypoint"
+note = """生成器から、cli の後ろに改行だけが付いた値（"cli\\n" など）を外した。今の main の cam はこの値も記録する（$(...) が末尾の改行を落とすため。#53）。
+外した値は、別の試験 tests/property/test_re.py::test_record_rejects_trailing_newline_entrypoint に xfail(strict) で残した。
+本物の Claude Code が entrypoint に改行付きの値を書くかは確かめていない"""
 
 [[bug]]
 id = "P27"

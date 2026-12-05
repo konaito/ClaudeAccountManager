@@ -181,7 +181,7 @@ class Sandbox:
         self.guard(e, allow_missing)
         cmd = [str(program or self.cam), *args]
         return subprocess.run(cmd, env=e, cwd=str(cwd or self.home), input=input if input is not None else "",
-                              capture_output=True, text=True, timeout=timeout)
+                              capture_output=True, text=True, errors="replace", timeout=timeout)
 
     # ---- よく使う置き方 ----
     @property

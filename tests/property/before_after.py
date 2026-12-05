@@ -48,13 +48,20 @@ def extract(rev: str, dest: Path) -> str:
 
 
 def classify(rc: int, log: str) -> str:
-    if "SandboxAbort" in log:
+    # 試験のソースもログに出る（pytest は落ちた関数を引用する）ので、ログ全体を語で探さない。
+    # 見るのは、pytest の「E 」で始まる行と、hypothesis と run.sh が行の頭に出す印だけ
+    sig = [l for l in log.splitlines()
+           if l.startswith(("E ", "Falsifying example", "Failing explicit example",
+                            "PROPERTY_FAILED", "ENTRANCE_MISSING", "BUILD_FAILED", "NO_TESTS", "TEST_ERROR"))]
+    text = "\n".join(sig)
+    if "SandboxAbort" in text:
         return "aborted"
     if rc == 0:
         return "passed"
-    if "ENTRANCE_MISSING" in log:
+    if any(l.startswith("ENTRANCE_MISSING") for l in sig):
         return "entrance_missing"
-    if rc == 1 and ("Falsifying example" in log or "AssertionError" in log or "PROPERTY_FAILED" in log):
+    if rc == 1 and ("Falsifying example" in text or "Failing explicit example" in text
+                    or "AssertionError" in text or "PROPERTY_FAILED" in text):
         return "failed"
     return "error"
 
