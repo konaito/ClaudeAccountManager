@@ -1,6 +1,6 @@
 # formal/tla の結果（issue #49、S10 S11 S12 R4（並行） B1 B2 B3）
 
-対象は worktree の cam（00d59a1 と同じ中身）と menubar/Sources/CamBar（main.swift、Poll.swift）。
+対象は worktree の cam（00d59a1 と同じ中身）と menubar/Sources/CamBar（main.swift、Poll.swift）。main（ad51836、#47 と #63）を取り込んだ後も、モデルが写した refresh_one・cmd_sync・sync_claude_json・trust_cwd は中身が変わっていない（関数の本文を diff で比べた）。#47 が変えたのは648行より後で、1〜647行は行番号も同じ。menubar は変わっていない。
 道具は TLC（tla2tools.jar v1.8.0、版の表示 2026.12.03.193208、sha256 05d7411488abe0abaa2a9f6c8cbb2a1cfa5003e25775b3b8e4c80999bb32f63e、
 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar を ~/.cache/cam49/tla-v1.8.0/ に置いた）と、OpenJDK 27。
 `formal/tla/run.sh` で全部を流し直せる。終了コード 0 は「全部の検査が下の判定どおりの結果になった」、1 は違う結果があったことを示す。

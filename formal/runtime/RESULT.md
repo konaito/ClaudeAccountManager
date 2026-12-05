@@ -1,6 +1,6 @@
 # formal/runtime の結果（issue #49）
 
-対象は worktree の cam（00d59a1 と同じ中身）と menubar/Sources/CamBar。15件はどれも有界検査で、反例は見つからなかった。
+対象は worktree の cam（00d59a1 と同じ中身）と menubar/Sources/CamBar。main（ad51836）を取り込んだ後の cam での結果は、下の「run.sh --quick」の2つ目の段落に書いた。15件はどれも有界検査で、反例は見つからなかった。
 どの検査も偽の HOME（mktemp -d）で走らせた。CAM_TEST_KEYCHAIN、CAM_TEST_PS、CAM_TEST_API か CAM_TEST_USAGE、CAM_TEST_MANAGED_SETTINGS も使い、PATH の先頭に偽の claude を置いた。
 走らせる前には毎回 guard を通した。guard は、HOME が一時ディレクトリであること、claude が偽物（目印の行つき）を指すことを確かめる。claude が無いはずの回では、見つからないことを確かめる。
 証拠は /Users/konaito/Documents/cam/artifacts/issue-49/runtime/ に置き、PR の前に runtime-00d59a1/ へ写した。run.sh を流し直すと runtime/ は上書きされるので、下の表の数字は runtime-00d59a1/ のログと合わせて読む。各検査のログ（<名前>.log）と、B5・B8 で読んだ JSON（json/、json-b4/、json-grid/）がある。
@@ -14,7 +14,7 @@ L3 の binary と glob-name の2種類は、はじめ「書き換わらない」
 | U2 | 有界検査 | U1 と同じ1554通り。CAM_TEST_API_LOG の行数で、API を呼んだ回数を見た。U3 と U4 でもコマンドごとの回数を見た | usage_check.log | usage_of（831行）。「期限切れ」は expiresAt が数で、今以下のとき | なし |
 | U3 | 有界検査 | collect_usage。コマンド1〜5個（名前に - と _ を含む）× 先頭のコマンドの API を FIFO で1秒遅らせるか × cam と隠しファイルを ~/.cam/bin に置くか × 3回の60通り。遅らせた回は、終わる順とコマンド順が逆になる | usage_check.log | collect_usage（915行）。コマンド順は、別の bash で ~/.cam/bin/* を glob した順とした | なし |
 | U4 | 有界検査 | auto_refresh。3コマンドがそれぞれ5状態（期限内で対象外・期限切れで対象外・期限切れで対象で更新が通る・期限切れで対象だがロックで飛ぶ・期限内で対象）を取り、偽の claude が期限を延ばすか（extend・noop）の 5^3×2=250 通り。各通りで、本物の入口 cam usage --json --refresh も走らせた | usage_check.log | auto_refresh（1548行）。取り直すのは、対象のうち終わった後にトークンが期限内のもので、それ以外の行は文字列が元と同じ | なし |
-| R1 | 有界検査（6383/6480通り） | refresh_check.sh の6480通りのうち6383通り（下の R6 まで共通）。コマンドの種類（プロファイル・--default）× expiresAt（無い・60秒前・2分後・4分50秒後・5分10秒後・1時間後）× refreshTokenExpiresAt（無い・60秒前・1日後）× refresh-at（無い・60秒前・9分50秒前・10分10秒前・20分前・壊れた中身）× 動いている claude（無い・同じ設定ディレクトリ・別）× ロック（無い・.oauth_refresh.lock のフォルダ・その壊れたリンク・<dir>.lock のファイル・その壊れたリンク）× claude が PATH にあるか。時刻は通りごとに取り直し、境目は ±10 秒にした。最後の全範囲の実行は6383通りで中断し、残っているログでは ok 19485件、失敗0。22f7fa3 に書いた「19776件の確認で失敗0」は前の実行の数字で、そのログは残っていない。止まらなかった97通りは「確かめていないこと」に書いた | refresh_check.log | refresh_one（1425〜1524行）を cam refresh <名前> で呼んだ。その規則だけが止める通りは R1=72（6480通りで数えた数。うち9通りは止まらなかった97通りに入る） | なし |
+| R1 | 有界検査（6383/6480通り） | refresh_check.sh の6480通りのうち6383通り（下の R6 まで共通）。コマンドの種類（プロファイル・--default）× expiresAt（無い・60秒前・2分後・4分50秒後・5分10秒後・1時間後）× refreshTokenExpiresAt（無い・60秒前・1日後）× refresh-at（無い・60秒前・9分50秒前・10分10秒前・20分前・壊れた中身）× 動いている claude（無い・同じ設定ディレクトリ・別）× ロック（無い・.oauth_refresh.lock のフォルダ・その壊れたリンク・<dir>.lock のファイル・その壊れたリンク）× claude が PATH にあるか。時刻は通りごとに取り直し、境目は ±10 秒にした。最後の全範囲の実行は6383通りで中断し、残っているログでは ok 19485件、失敗0。22f7fa3 に書いた「19776件の確認で失敗0」は前の実行の数字で、そのログは残っていない。中断で流れなかった97通りは「確かめていないこと」に書いた | refresh_check.log | refresh_one（1425〜1524行）を cam refresh <名前> で呼んだ。その規則だけが止める通りは R1=72（6480通りで数えた数。うち9通りは中断で流れなかった97通りに入る） | なし |
 | R2 | 有界検査（6383/6480通り） | 同上。その規則だけが止める通りは R2=16 | refresh_check.log | 動いている claude は CAM_TEST_PS の行で置いた。running_pids_of（1411行）が数える形で、--default は CLAUDE_CONFIG_DIR=/ を持たない行 | なし |
 | R3 | 有界検査（6383/6480通り） | 同上。R3=224 | refresh_check.log | ロックの判定は -e か -L（1474行） | なし |
 | R4（逐次） | 有界検査（6383/6480通り） | 同上。R4=28。各通りで cam refresh を2回続けて走らせ、2回目は claude を呼ばないことを見た。走らせた回は refresh-at に時刻を残すこと、走らせなかった回（claude が PATH に無いときを含む）は refresh-at を変えないことも見た | refresh_check.log | 逐次だけ。並行は別の孫（TLA+）の担当 | なし |
@@ -34,7 +34,7 @@ L3 の binary と glob-name の2種類は、はじめ「書き換わらない」
 
 | 検査 | 確認の件数 | 失敗 | 終了コード |
 |---|---|---|---|
-| refresh_check | 19485（6383/6480通りで中断） | 0 | 0 |
+| refresh_check | 19485（6383/6480通りで中断） | 0 | なし（中断） |
 | usage_check | 6686 | 0 | 0 |
 | re_check | 2856 | 0 | 0 |
 | launcher_check | 97 | 0 | 0 |
@@ -66,7 +66,7 @@ L3 の binary と glob-name の2種類は、はじめ「書き換わらない」
 
 - 時刻の境目は ±10 秒で置いた。expiresAt − 300 = 今 の1秒の境目は締めていない
 - R4 は逐次だけ。並行は別の孫の担当
-- refresh_check の全範囲のうち、最後の実行で止まらなかった97通りは確かめていない。どれも --default で、expiresAt が1時間後、refreshTokenExpiresAt が1日後、refresh-at が9分50秒前（動いている claude が別の7通り）・10分10秒前・20分前・壊れた中身のもの。97通りとも R1 で止まるはずの通りで、claude を呼ぶはずの56通りは全部ログに残っている
+- refresh_check の全範囲のうち、最後の実行が中断して流れなかった97通りは確かめていない。どれも --default で、expiresAt が1時間後、refreshTokenExpiresAt が1日後、refresh-at が9分50秒前（動いている claude が別の7通り）・10分10秒前・20分前・壊れた中身のもの。97通りとも R1 で止まるはずの通りで、claude を呼ぶはずの56通りは全部ログに残っている
 - B4 の画面の状態は --display の引数で渡した。本物の CGDisplay と、スリープの通知の受け取りは試していない
 - U の API の応答のうち、utilization に空白入りの文字列が来るような形は入れていない
 - 本物の claude と本物の Keychain での更新は試していない（偽物だけ）
