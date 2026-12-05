@@ -1,9 +1,38 @@
 # formal/tla の結果（issue #49、S10 S11 S12 R4（並行） B1 B2 B3）
 
+## #77・#76 の後（Lock.tla の書き直し）
+
+Lock.tla を、#72 のロック（mkdir、pid の書き込み、kill -0 での生死の確認、`.sync.break`）と #77 で直した解放を写すモデルに書き直した（#76）。定数 Rename で解放を選ぶ。FALSE は #72（7381f8d）の「rm -f pid → rmdir」、TRUE は #77 で直した「pid を入れたまま mv "$lock" "$lock.rel.$$" → 変えた先を rm -rf」。
+時間の経過は、ロックと `.sync.break` の mtime が1分を超える歩みで、いつでも起きる（cam がどこで止まってもよい）。前提を2つ、定数で選べるようにした。PidWithin1Min は「生きている cam は mkdir から1分以内に pid を書く」、BreakWithin1Min は「生きている cam は `.sync.break` を1分以内に手放す」。どちらも cam のコメントにある決まり（pid の無いロックと `.sync.break` を1分で古いとみなす）の前提で、外すと反例が出る。
+pid を消すとロックの mtime は新しくなる（2026-12-05 に APFS で確かめた）。モデルもそう写した。だから #77 の穴が開くのは、A が rm と rmdir の間で1分を超えて止まったときだけになる。
+
+TLC の結果（`formal/tla/run.sh`、出力は artifacts/issue-49/tla/tlc/Lock_*.out。どれも mkdir の試行 MaxTries=2）:
+
+| 設定 | 解放 | 範囲 | 結果 |
+|---|---|---|---|
+| Lock_v72_mutex | #72 | cam 3つ、止まらない、残りなし、前提2つあり | Mutex が破れる（終了コード 12）。A が pid を消した後、rmdir の前で1分を超え、C が古いロックとして消して取り、A の rmdir が C の空のロックを消す（#77） |
+| Lock_v72_work | #72 | 同上 | WorkMutex が破れる。同じ穴で、2つの cam が got=1 のまま同時に同期する |
+| Lock_fix_mutex | 直した後 | cam 3つ、どの行でも止まる（消す役の中も）、前の cam の残り（ロックの pid あり・なし、古い・新しい、`.sync.break`）から始める、前提2つあり | 通る。77,254 状態（深さ31）。Mutex と WorkMutex |
+| Lock_fix_live | 直した後 | 同上、cam の歩みに弱い公平性 | 通る。77,254 状態。SyncEnds（止まらなかった cam はいつか終わる。S11） |
+| Lock_fix_4cams_nobrkcrash | 直した後 | cam 4つ、どの行でも止まる（消す役の中は除く）、残りから始める（`.sync.break` の残りは除く）、前提2つあり | 通る。790,244 状態（深さ41）。Mutex と WorkMutex |
+| Lock_fix_4cams | 直した後 | cam 4つ、消す役の中でも止まる、`.sync.break` の残りも含む | Mutex が破れる（#79）。古い `.sync.break` を2つの cam が古いと見て、後の rmdir が別の cam の新しい `.sync.break` を消し、消す役が2つになる |
+| Lock_fix_nopid | 直した後 | Lock_fix_mutex から前提 PidWithin1Min を外す | Mutex が破れる。mkdir と pid の書き込みの間で1分を超えると、ほかの cam が消して取る |
+| Lock_fix_nobreak | 直した後 | Lock_fix_mutex から前提 BreakWithin1Min を外す | Mutex が破れる。消す役の中で pid を読んで（まだ無い）から find までに1分を超えると、その間に pid を書いて同期している cam のロックを、古い pid なしのロックとして消す |
+
+cam 5つ以上と MaxTries=3 以上は調べていない。
+
+本物の cam での再現（各10回、artifacts/issue-77/repro10/）:
+
+{{REPRO_TABLE}}
+
+再現の判定（formal/tla/gate/holders.sh）は、ロックの名前を手放す歩みを rmdir "$lock" だけでなく mv "$lock" でも数えるように変えた。直した cam は mv で名前を手放し、その後の rm -rf は変えた先の名前に対して行うため。直す前の cam の手放しは rmdir "$lock" なので、判定は前と同じになる。
+待ちが打ち切られた回は、終了コード 2（中断）にした（前は 0 か 1 に数えていた）。S10-stale、S10-holdover、S11 の合図は、#72 より前・#72・直した cam のどれでも同じ並びに決め打ちになるよう置き直した（各スクリプトの冒頭に書いた）。
+gatecmd に、本物を呼んだ後に待つ after.<鍵> と、どれか1つを待つ「a|b」の行を足した。lib.sh は mv と rm も偽物にする。
+
 ## #72（#54 #55 #56 #60）の後
 
-#72 で同期のロックと書き込みの重なりを直し、本物の cam での再現5本（S10-stale-lock-double-holder、S10-holdover-double-holder、S11-stale-lock-race、S12-profile-overwrite、S12-master-overwrite）は終了コード 0 になった。直す前の cam（8c1b562）では5本とも 1 だった。`run.sh` は5本に 0 を見込む。
-Lock.tla は直す前のロックを写したモデルのままで、TLC の Lock_* は直す前の反例を出すのが見込み。pid、`.sync.break` の排他、pid を見てからの手放しは写していない。新しい作りを TLC で調べ直すのは #76。
+#72 で同期のロックと書き込みの重なりを直し、本物の cam での再現5本（S10-stale-lock-double-holder、S10-holdover-double-holder、S11-stale-lock-race、S12-profile-overwrite、S12-master-overwrite）は終了コード 0 になった。直す前の cam（8c1b562）では5本とも 1 だった。
+このときの Lock.tla は直す前のロックを写したモデルのままだった（#76 で書き直した。上の節）。
 下の表は #49 のときの判定で、行番号は 00d59a1 の cam のもの。
 
 対象は worktree の cam（00d59a1 と同じ中身）と menubar/Sources/CamBar（main.swift、Poll.swift）。main（ad51836、#47 と #63）を取り込んだ後も、モデルが写した refresh_one・cmd_sync・sync_claude_json・trust_cwd は中身が変わっていない（関数の本文を diff で比べた）。#47 が変えたのは648行より後で、1〜647行は行番号も同じ。menubar は変わっていない。

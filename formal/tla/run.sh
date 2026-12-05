@@ -14,7 +14,7 @@ ART="/Users/konaito/Documents/cam/artifacts/issue-49/tla"
 JAVA="${JAVA:-/opt/homebrew/opt/openjdk/bin/java}"
 TLA2TOOLS="${TLA2TOOLS:-$HOME/.cache/cam49/tla-v1.8.0/tla2tools.jar}"
 SHA=05d7411488abe0abaa2a9f6c8cbb2a1cfa5003e25775b3b8e4c80999bb32f63e
-[[ -f "$TLA2TOOLS" ]] || { echo "tla2tools.jar が無い: $TLA2TOOLS（RESULT.md の取得方法を見る）"; exit 1; }
+[[ -f "$TLA2TOOLS" ]] || { echo "tla2tools.jar が無い: ${TLA2TOOLS}（RESULT.md の取得方法を見る）"; exit 1; }
 [[ "$(shasum -a 256 "$TLA2TOOLS" | cut -d' ' -f1)" == "$SHA" ]] || { echo "tla2tools.jar の sha256 が RESULT.md と違う"; exit 1; }
 mkdir -p "$ART/tlc"
 META=$(mktemp -d); trap 'rm -rf "$META"' EXIT
@@ -28,7 +28,7 @@ tlc() {
     got="終了コード $rc"
     [[ -n "$prop" ]] && grep -qE "(Invariant|Temporal property) $prop (is|was) violated" "$out" && got+="（$prop が破れた）"
     local exp="終了コード $want"; [[ -n "$prop" ]] && exp+="（$prop が破れた）"
-    if [[ "$got" == "$exp" ]]; then echo "ok   TLC $cfg: $got"; else echo "DIFF TLC $cfg: 期待 $exp、実際 $got（$out）"; bad=1; fi
+    if [[ "$got" == "$exp" ]]; then echo "ok   TLC $cfg: $got"; else echo "DIFF TLC $cfg: 期待 ${exp}、実際 ${got}（${out}）"; bad=1; fi
 }
 # repro <スクリプト> <期待する終了コード>
 repro() {
@@ -41,9 +41,9 @@ repro() {
 repro_old() {
     local c="$1" s="$2" want="$3" rc cam
     cam="$META/cam-$c"
-    git -C "$HERE" show "$c:cam" >"$cam" 2>/dev/null && chmod +x "$cam" || { echo "DIFF 再現 $s（$c の cam）: cam を取り出せない"; bad=1; return; }
+    git -C "$HERE" show "$c:cam" >"$cam" 2>/dev/null && chmod +x "$cam" || { echo "DIFF 再現 ${s}（${c} の cam）: cam を取り出せない"; bad=1; return; }
     GATE_CAM="$cam" GATE_ART="$ART/old-$c" "$REPRO/$s" >"$ART/${s%.sh}.$c.out" 2>&1; rc=$?
-    if [[ $rc == "$want" ]]; then echo "ok   再現 $s（$c の cam）: 終了コード ${rc}（$(tail -1 "$ART/${s%.sh}.$c.out")）"; else echo "DIFF 再現 $s（$c の cam）: 期待 ${want}、実際 ${rc}（$ART/${s%.sh}.$c.out）"; bad=1; fi
+    if [[ $rc == "$want" ]]; then echo "ok   再現 ${s}（${c} の cam）: 終了コード ${rc}（$(tail -1 "$ART/${s%.sh}.$c.out")）"; else echo "DIFF 再現 ${s}（${c} の cam）: 期待 ${want}、実際 ${rc}（$ART/${s%.sh}.$c.out）"; bad=1; fi
 }
 
 echo "## S10・S11（Lock.tla）"

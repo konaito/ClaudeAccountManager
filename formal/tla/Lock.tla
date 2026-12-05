@@ -15,7 +15,7 @@
 \* 時間の経過は AgeLock と AgeBrk の2つで、いつでも起きる（cam がどこで何分止まってもよい）。ただし次の前提を定数で選べる。
 \*   PidWithin1Min   生きている cam は、mkdir してから1分以内に pid を書く（pid の無いロックを1分で古いとみなす決まりの前提）
 \*   BreakWithin1Min 生きている cam は、.sync.break を mkdir してから1分以内に手放す（.sync.break を1分で古いとみなす決まりの前提）
-\* 各 cam は1回だけ sync_all_claude_json を通る。pc と cam の行の対応（行番号は #77 で直した cam のもの。RESULT.md にも書いた）:
+\* 各 cam は1回だけ sync_all_claude_json を通る。pc と cam のコードの対応:
 \*   chk      sync_lock_clear_stale の最初の sync_lock_stale の前半。-d、pid を読む、kill -0
 \*   chkfind  同じく後半。pid が無いときの find -mmin +1
 \*   brk      mkdir "$brk"
