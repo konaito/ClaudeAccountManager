@@ -2,15 +2,25 @@
 
 対象は worktree の `cam`（sha256 `a2ff1e98…5df0`、00d59a1 と同じ中身）。main（ad51836、#47 と #63）を取り込んだ後の `cam`（sha256 `642d8dec…48e6b4`）でも、2026-12-05 に `formal/run_all.sh sync` で全部を流し直し、この表のとおり終了コード 0 だった（1476 秒）。00d59a1 で流したときの証拠は `artifacts/issue-49/sync-00d59a1/` に写した。下の行番号は 00d59a1 の cam のもの。本物の cam を偽の HOME で走らせる有界検査で調べた。`formal/sync/run.sh` が全部を流し直し、この表のとおりなら終了コード 0 を返す。証拠の置き場は `/Users/konaito/Documents/cam/artifacts/issue-49/sync/`（以下 `$ART`）とする。
 
+## #72（#54 #55 #56 #60）の後
+
+PR #74 の後の main に #72 を重ねた `cam`（sha256 `5e32292f…746c43`）で、2026-12-05 に `formal/run_all.sh z3 misc repro tla sync` を1回で流し直し、終了コード 0 だった（全体で18分36秒、sync は1008秒）。証拠は `artifacts/fix-locks/final_sync/` と `artifacts/fix-locks/final_run_all/` にある。#72 に合わせて変えたのは次の4つ。
+
+- S2 のロックを取れないときの反例は直った。`formal/repro/S2-lockless-mcp-loss.sh` は終了コード 0 になり、run.sh はこれを「直った反例の再現」として 0 を見込む。直す前の cam（8c1b562）では 1 だった
+- gh の生成で、2回目の同期の終了コード 5（EXIT2:5）を出てよい落ち方に足した。1回目が S7 の jq の失敗で止まって残したロックを、2回目は pid のプロセスが無いロックとしてすぐ消し（#55）、同じ失敗でもう一度止まる。前の版は1分のあいだロック無しで進み、共通の項目を飛ばして 0 で終わっていた。EXIT2:5 が出たのは、EXIT1:5 が出た 138 通りと同じケースだけ
+- s15.sh: #56 で、.claude.json に書く3つ（sync_claude_json、trust_cwd、adopt_write_master）は replace_if_unchanged を通して書くようになった。trust_cwd は trust_write を通す。mktemp → chmod 600 → mv の順は replace_if_unchanged で確かめ、3つがそれを呼ぶことを確かめる形にした。書き込み操作の表に replace_if_unchanged、sync_lock_clear_stale、sync_lock_release を足した
+- mutants.sh: 置換が当たらなくなった2本を、同じ所を壊す置換に直した。mode-644 は sync_claude_json の chmod 600 から replace_if_unchanged の chmod 600 へ、always-write は `[[ "$new" == "$cur" && -f "$pj" ]] && return 0` から `[[ "$new" == "$cur" && $had == 1 ]] && return 0` へ。13本の変異は全部、期待した性質で落ちた
+
 ## 担当 14 件のまとめ
 
-担当 14 件の内訳は、証明 0、有界検査 6、論証 1、反例 7。
+担当 14 件の内訳は、証明 0、有界検査 6、論証 1、反例 6、直った 1（S2 のロック無し、#72）。
 
 | 判定 | 件数 | ID |
 |---|---|---|
 | 有界検査（反例なし） | 6 | S1 S3 S4 S8 S9 S13 |
 | 論証（権限 600 と一時ファイルの残りは有界検査でも確かめた） | 1 | S15 |
-| 反例 | 7 | S2（ロック無しのときだけ）、S5、S6（影響なし）、S7（壊れた形の入力のときだけ）、S14、S16（README に既知として書いてある場合だけ）、S17（ホームに .git があるときだけ） |
+| 直った（#72） | 1 | S2（ロック無しのとき。ロックありは有界検査） |
+| 反例 | 6 | S5、S6（影響なし）、S7（壊れた形の入力のときだけ）、S14、S16（README に既知として書いてある場合だけ）、S17（ホームに .git があるときだけ） |
 
 S2・S7・S16・S17 は、範囲の一部で有界検査が通り、残りの範囲で反例が出た。範囲の分け方は表に書いた。
 
@@ -19,7 +29,7 @@ S2・S7・S16・S17 は、範囲の一部で有界検査が通り、残りの範
 | ID | 判定 | 道具と範囲 | 証拠のパス | 前提とコードとの対応 | 反例なら再現コマンドと出力の要点 |
 |---|---|---|---|---|---|
 | S1 | 有界検査 | case.sh を mcp の生成の 1715 通りで流した。ファイルは大元・p1（起動）・p2 の3つで、それぞれ「無い」か、MCP の a∈{無し,v1,v2}×b∈{無し,v1} の 7 状態。台帳は{無い, [], [a], [b], [a,b]}の 5 状態。7³×5 で、取り込みが起きたのは 481 通り | `$ART/results-mcp.jsonl` | ロックを取れた cam sync（sync_profile → sync_all_claude_json の got=1、SYNC_PLAN、apply_sync_plan、adopt_write_master、sync_claude_json）。判定は同期の前後のファイルを cam の外の jq で比べる。大元がある回で、ログイン済みの全プロファイルの mcpServers が大元と同じ JSON になり、大元の元の名前の中身は変わらない | |
-| S2 | 有界検査（ロックを取れたとき）、反例（取れなかったとき） | ロックありは S1 と同じ 1715 通り。プロファイルにだけある名前（大元にも台帳にも無い）は、大元と全ログイン済みプロファイルに入る。大元が無い回は、プロファイルの MCP が変わらない。名前で判定し、同じ新しい名前が2つのプロファイルに違う中身であるとき、どちらの中身が残るかは見ていない | `$ART/results-mcp.jsonl`、`formal/repro/S2-lockless-mcp-loss.sh` | sync_all_claude_json 213〜226 行。50 回×0.1 秒待ってもロックを取れないと got=0 で進み、SYNC_PLAN の取り込み（$adopt）をせずに sync_claude_json の `.mcpServers = $m` で上書きする | `formal/repro/S2-lockless-mcp-loss.sh` は終了コード 1。新しいロックを置いて `cam sync ceo` を走らせると、約 5 秒後に大元・ceo・cto のどれも `["a"]` になり、cto にだけあった b が消える |
+| S2 | 有界検査（ロックを取れたとき）、反例（取れなかったとき。#72 で直り、再現は 0） | ロックありは S1 と同じ 1715 通り。プロファイルにだけある名前（大元にも台帳にも無い）は、大元と全ログイン済みプロファイルに入る。大元が無い回は、プロファイルの MCP が変わらない。名前で判定し、同じ新しい名前が2つのプロファイルに違う中身であるとき、どちらの中身が残るかは見ていない | `$ART/results-mcp.jsonl`、`formal/repro/S2-lockless-mcp-loss.sh` | sync_all_claude_json 213〜226 行。50 回×0.1 秒待ってもロックを取れないと got=0 で進み、SYNC_PLAN の取り込み（$adopt）をせずに sync_claude_json の `.mcpServers = $m` で上書きする | `formal/repro/S2-lockless-mcp-loss.sh` は終了コード 1。新しいロックを置いて `cam sync ceo` を走らせると、約 5 秒後に大元・ceo・cto のどれも `["a"]` になり、cto にだけあった b が消える |
 | S3 | 有界検査 | S1 と同じ 1715 通り。台帳にあって大元に無い名前は、同期の後の大元に無い。同期の後の台帳は大元の名前と同じ | `$ART/results-mcp.jsonl` | SYNC_PLAN 258 行（台帳の名前を取り込みから外す）、apply_sync_plan の write_ledger | |
 | S4 | 有界検査 | trust の生成 294 通り。大元・p1・p2 の /w/x を{エントリ無し, false（ほかの値あり）, true}、/w/y を{無し, true}にし、p1 と p2 は「ファイル無し」も入れた（大元は必ずある）。ほかの生成でも毎回判定した（全生成で 4250 通り）。どのファイルでも信頼済みが減らず、ログイン済みの全プロファイルに和が入る | `$ART/results-trust.jsonl` ほか `results-*.jsonl` | SYNC_PLAN 260 行（$t）、sync_claude_json 591 行。大元へは信頼済みフォルダを書かない（apply_sync_plan の大元は共通の値だけ）ので、大元は減らないことだけを見た | |
 | S5 | 反例（影響は cam の控え1回分） | 全生成の各ケースで、1回目の同期の後に、何も変えずに2回目を走らせた。偽 HOME の下の全ファイルとリンクの inode・変更時刻・権限・中身を比べた（フォルダは同期のロックで毎回変わるので外した）。落ちたのは 447 通りで、どれも p1 が初めての起動（.claude.json が無い）のケース。初めての起動でないケースは全部通った | `$ART/results-*.jsonl`（fails の `S5:.cam/shared-config.json`）、`formal/repro/S5-fresh-ledger-rewrite.sh` | SHARE_PLAN の ledger の files は、計画の時点で読めたファイル（$objs）だけを入れる。初めての起動では、起動するプロファイルの .claude.json は計画の後にできる | `formal/repro/S5-fresh-ledger-rewrite.sh` は終了コード 1。1回目の後の控えの files は `["~/.claude.json","~/.cam/profiles/cto/.claude.json"]`、2回目の後は ceo が加わって3つになり、2回目が `~/.cam/shared-config.json` を書き直す。.claude.json は書かない。3回目は何も書かない |
