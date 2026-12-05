@@ -28,14 +28,16 @@
 | 判定 | 件数 | ID |
 |---|---|---|
 | 証明 | 15 | A1〜A9、A11、A12、L2、B1〜B3（B1〜B3 は TLC の範囲つき） |
-| 有界検査 | 21 | U1〜U4、R1〜R3、R5、R6、S1、S3、S4、S8、S9、S13、L3、L5、E3、B4、B5、B8 |
-| 論証 | 2 | E2、S15（S15 は権限の有界検査つき） |
+| 有界検査 | 22 | U1〜U4、R1〜R3、R5、R6、S1、S3、S4、S8、S9、S13、L3、L5、E1、E3、B4、B5、B8 |
+| 論証 | 4 | E2、S15、L1、L4（S15 は権限の有界検査つき。L1 と L4 は再現の通過つき） |
 | grep で確認 | 1 | B6 |
-| 反例 | 7 | A2b、S5、S6、S14、L1、L4、E1 |
+| 反例 | 4 | A2b、S5、S6、S14 |
 | 一部が反例 | 5 | A10、R4、S7、S16、S17 |
 | 直った（再現） | 5 | S2、S10、S11、S12、B7（#72 で直した。S2 はロックを取れたときの有界検査つき） |
 
 反例から作った issue は15件。#54（S2）、#55（S10・S11）、#56（S12）、#57（E1）、#58（L1）、#59（L4）、#60（B7）、#61（A2b、設計の確認）、#64（S7）、#65（S5）、#66（S6）、#67・#68・#69（S14。#69 は意図の確認）、#70（S17、意図の確認）。README に既知の制限として書いてある R4 の並行と S16 の一部は、issue にしていない。有界検査で通した L3 は、読み方を #73 で本人に確かめ、意図どおりと決まった。#54・#55・#56・#60 は #72 で直し、S2・S10・S11・S12・B7 の再現7本は終了コード 0 になった。
+
+#57（E1）、#58（L1）、#59（L4）は PR #74 で直した。この3件の判定は、直した後の cam で付け直した。直す前の判定はどれも反例で、各行に書いた。
 
 ## 一覧
 
@@ -92,9 +94,9 @@
 | S7 | ロックを取れた同期の後、大元と全プロファイルで共通の項目（/config の項目、ローカル MCP、githubRepoPaths、外部 include の承認）がそろう | SHARE_PLAN、issue #45 | 収束 | 有界検査 | 正しい形の入力は有界検査（2106通り）。githubRepoPaths か projects がオブジェクトでないと反例（#64） |
 | S8 | 1つのファイルだけで変えた共通の項目は、そのファイルの値が全部に写る（前の値に戻されない） | SHARE_PLAN 283〜286行 | 保存 | 有界検査 | 有界検査（top・lm・gh の生成） |
 | S9 | 同期は、管理しない値（oauthAccount など、共通の項目・MCP・信頼済みフォルダ以外）を変えない | sync_claude_json、apply_share | 保存 | 有界検査 | 有界検査（4250通り） |
-| S10 | 同期のロック（~/.cam/.sync.lock）は、同時に2つの cam が持たない | sync_all_claude_json と sync_lock_stale・sync_lock_clear_stale・sync_lock_release（207〜282行）、README 46行 | 排他 | TLA+、再現 | 反例（#55）だったが、#72 で直った（再現2本が 0）。Lock.tla は直す前のロックのモデルのままで、pid と .sync.break の作りは TLC で調べていない。S10-stale は B が先に古いロックを消す回で、ハーネスの待ちが8秒で打ち切られてから 0 になる（注記） |
-| S11 | 古いロックがあっても、同期は止まらずに進む | sync_lock_clear_stale 229行、sync_lock_release 245行 | 停止 | 再現 | 反例（#55）だったが、#72 で直った（再現が 0）。S10-stale と同じく、待ちの打ち切りを経て 0 になる回がある（注記） |
-| S12 | cam と Claude Code の .claude.json の書き込みが重なっても、値は消えない | sync_claude_json、replace_if_unchanged、trust_cwd、README 84〜91行 | 保存 | 再現 | 反例（#56）だったが、#72 で直った（再現2本が 0）。読み直してから置き換えるまでの間の書き込みは防げない（README 84〜91行の既知の制限） |
+| S10 | 同期のロック（~/.cam/.sync.lock）は、同時に2つの cam が持たない | sync_all_claude_json と sync_lock_stale・sync_lock_clear_stale・sync_lock_release（207〜284行）、README 46行 | 排他 | TLA+、再現 | 反例（#55）だったが、#72 で直った（再現2本が 0）。Lock.tla は直す前のロックのモデルのままで、pid と .sync.break の作りは TLC で調べていない（#76）。S10-stale は B が先に古いロックを消す回で、ハーネスの待ちが8秒で打ち切られてから 0 になる（注記） |
+| S11 | 古いロックがあっても、同期は止まらずに進む | sync_lock_clear_stale 229行、sync_lock_release 245行 | 停止 | 再現 | 反例（#55）だったが、#72 で直った（再現が 0）。S10-stale と同じく、待ちの打ち切りを経て 0 になる回がある（注記）。新しい作りの TLC での調べ直しは #76 |
+| S12 | cam と Claude Code の .claude.json の書き込みが重なっても、値は消えない | sync_claude_json、replace_if_unchanged、trust_cwd、README 86〜91行 | 保存 | 再現 | 反例（#56）だったが、#72 で直った（再現2本が 0）。読み直してから置き換えるまでの間の書き込みは防げない（README 86〜91行の既知の制限） |
 | S13 | プロファイルにあった実体は捨てず、~/.claude か .cam-replaced に移す | adopt 156〜177行 | 保存 | 有界検査 | 有界検査（528通り） |
 | S14 | アカウントごとの名前（PER_ACCOUNT）は ~/.claude へのリンクにならず、それ以外の名前は ~/.claude へのリンクになる | sync_profile、unlink_per_account、PER_ACCOUNT 74行 | 安全 | 有界検査 | 反例3つ（#67、#68、#69。#69 は意図の確認） |
 | S15 | cam が書く .claude.json は、一時ファイルから mv で置き換え（読み手は書きかけを見ない）、権限は 600 | sync_claude_json、trust_cwd、adopt_write_master | 原子性 | 論証、有界検査 | 論証（書き込み箇所89行の分類）と有界検査（権限 600） |
@@ -105,17 +107,17 @@
 
 | ID | 不変条件 | 根拠 | 種類 | 道具 | 判定 |
 |---|---|---|---|---|---|
-| L1 | cam remove は cam 本体を消さない | cmd_remove。cmd_add 725行と cmd_refresh 1574行は cam を断る | 安全 | 再現 | 反例（#58） |
+| L1 | cam remove は cam 本体を消さない | cmd_remove。cmd_add 725行と cmd_refresh 1574行は cam を断る | 安全 | 再現 | 論証と再現。cmd_remove は消す前に cam という名前を断り、valid_name は英小文字で始まる名前だけを通すので、CAM や Cam でも消えない。formal/repro/L1-remove-cam.sh は通る。直す前は反例（#58、PR #74 で直した） |
 | L2 | cam remove はプロファイルの外を消さない（名前の正規表現が / と .. を通さない） | valid_name 96行、cmd_remove 787行 | 安全 | z3 | 証明（z3） |
 | L3 | upgrade_launchers は cam が作った起動用コマンドだけを書き換える | upgrade_launchers 686〜690行 | 安全 | 有界検査 | 有界検査（21回、97件）。「cam が作った」を「2行目が cam の形」と読んだ場合で、この読み方は本人確認済み（#73。手で足した行が消えることも含む。README に書いた） |
-| L4 | cam auto と cam usage は、どの環境変数の組でも終わる | watches_fable 1286〜1298行 | 停止 | 再現 | 反例（#59） |
+| L4 | cam auto と cam usage は、どの環境変数の組でも終わる | watches_fable 1286〜1298行 | 停止 | 再現 | 論証と再現。watches_fable_v は、たどった別名の環境変数を覚え、同じものに2回来たら止まる。別名は3つなので、呼び直しは3回までで終わる。formal/repro/L4-alias-cycle.sh は通る。直す前は反例（#59、PR #74 で直した） |
 | L5 | Fable の名前を含むモデルでは、Fable の週枠を必ず見る | watches_fable、issue #43 | 安全 | 有界検査 | 有界検査（45通り） |
 
 ### E. cam re（perm_of_args 1630行、re_record 1677行、cmd_re 1804行）
 
 | ID | 不変条件 | 根拠 | 種類 | 道具 | 判定 |
 |---|---|---|---|---|---|
-| E1 | cam re が足す権限の指定は、元のセッションが付けていたものに含まれる（前より強い権限にならない） | perm_of_args の説明 1629行 | 安全 | 有界検査 | 反例（#57） |
+| E1 | cam re が足す権限の指定は、元のセッションが付けていたものに含まれる（前より強い権限にならない） | perm_of_args の説明 1629行 | 安全 | 有界検査 | 有界検査（formal/misc/perm_e1.py、長さ4までの argv 13783通り、反例0）。formal/repro/E1-perm-escalation.sh も通る。直す前は反例（#57、PR #74 で直した） |
 | E2 | 記録から claude に渡す語は RE_PERM_WORDS に合うものだけ | cmd_re 1842〜1844行 | 安全 | z3 | 論証 |
 | E3 | cam re は、動いているセッションと、別のシェルが同じ tty を使い回した記録を開かない | cmd_re 1826〜1830・1854行 | 安全 | 有界検査 | 有界検査（1296通り）。注記あり |
 
@@ -129,7 +131,7 @@
 | B4 | 画面が消えているか、スリープの通知の後は --refresh を付けない | Poll.swift DisplayState、Cam.poll | 安全 | 有界検査 | 有界検査（27通り） |
 | B5 | cam usage --json の出力は、どれも CamBar の Usage として読める | usage_json 1075行、main.swift Usage | 対応 | 有界検査 | 有界検査（672件） |
 | B6 | CamBar の staleSeconds は cam の STALE_SECONDS と同じ値 | main.swift staleSeconds、cam 91行 | 対応 | grep | grep で一致を確認 |
-| B7 | CamBar が「古い控え」として5時間枠を「不明」と出すコマンドは、cam が値の分からないコマンドとして扱ったものと一致する | main.swift isStale、choose_of 1115行、usage_json 1222行、cmd_usage 1303行 | 対応 | 再現 | 反例（#60）だったが、#72 で直った（再現が 0） |
+| B7 | CamBar が「古い控え」として5時間枠を「不明」と出すコマンドは、cam が値の分からないコマンドとして扱ったものと一致する | main.swift isStale、choose_of 1117行、usage_json 1224行、cmd_usage 1305行 | 対応 | 再現 | 反例（#60）だったが、#72 で直った（再現が 0） |
 | B8 | CamBar のタイトルは、JSON の best とその five_hour。best は choice が normal か fallback のときの choose_of の結果 | menuTitle、usage_json 1102行 | 対応 | 有界検査 | 有界検査（672件） |
 
 ## 道具と、その選び方

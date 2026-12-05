@@ -45,12 +45,13 @@ for a in "${areas[@]}"; do
             ;;
         misc)
             run misc/names 0 uvpy formal/misc/names.py
-            run misc/perm_e1 1 python3 formal/misc/perm_e1.py 4   # E1 の反例（issue #57）
+            run misc/perm_e1 0 python3 formal/misc/perm_e1.py 4   # E1。反例（issue #57）は PR #74 で直した
             ;;
         repro)
             for f in "$ROOT"/formal/repro/*.sh; do
                 case "$(basename "$f")" in
                     L3-user-line-dropped.sh) want=0 ;;   # 反例ではなく、#73 で意図どおりと決めた動きの確かめ
+                    E1-perm-escalation.sh | L1-remove-cam.sh | L4-alias-cycle.sh) want=0 ;;   # PR #74 で直した反例（#57、#58、#59）
                     # #72 で直った反例（#54 #55 #56 #60）
                     S2-lockless-mcp-loss.sh|S10-stale-lock-double-holder.sh|S10-holdover-double-holder.sh|S11-stale-lock-race.sh|S12-profile-overwrite.sh|S12-master-overwrite.sh|B7-stale-clock.sh) want=0 ;;
                     *) want=1 ;;
