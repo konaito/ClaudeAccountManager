@@ -72,5 +72,5 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 - `scripts/fixture.sh`: 読み込んで使う。`fx_init`、`scene <名前>`、`guard`、偽物を作る関数
 - `scripts/drive.sh`: 1回走らせて証拠を残す
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
-- 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）。こちらは本物の `.claude.json` の写しで測る
+- 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
 - 回帰テストは `tests/*.sh`（13本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

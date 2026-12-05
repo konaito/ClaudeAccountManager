@@ -4,7 +4,7 @@
 # 使用率の API と Keychain は差し替える（CAM_TEST_API、CAM_TEST_KEYCHAIN）ので、ネットワークの待ちは含まない。
 # 一時 HOME の作り方は bench/fake_home.sh にある。本物には書かない。起動用コマンドは、呼ばれたら終わるだけの偽物に替える。
 # 使い方: bench/usage_local.sh [回数=15] [比べる版=origin/main]
-#   出力: 1行に「old|new 種類 ミリ秒」。最後に版と種類ごとの中央値と範囲、jq を起動した回数、失敗の数。
+#   出力: 1行に「old|new 種類 壁時計のミリ秒 cpu=CPU のミリ秒」。最後に版と種類ごとの中央値と範囲、jq を起動した回数、失敗の数。
 #   失敗が1つでもあれば終了コード 1。時刻は perl で取るので、1回あたり約10msの起動分を両方に含む。
 set -u
 N="${1:-15}" REF="${2:-origin/main}"
@@ -53,7 +53,7 @@ export PATH="$tmp/fakebin:$PATH"
 [[ "$(command -v claude)" == "$tmp/fakebin/claude" ]] || { echo "中断: 偽の claude が PATH の先頭にない" >&2; exit 2; }
 
 JQ=$(command -v jq)
-now() { perl -MTime::HiRes=time -e 'printf "%.0f\n", time*1000'; }
+. "$REPO/bench/stats.sh"
 run() {  # run <cam> <種類>。失敗したときは時間の後ろに ERR を付ける
     local s e err="" out
     s=$(now)
@@ -66,7 +66,8 @@ run() {  # run <cam> <種類>。失敗したときは時間の後ろに ERR を�
     esac
     e=$(now)
     [[ -n "$err" ]] && cat "$tmp/err" >&2
-    echo "$((e - s))$err"
+    cpu_mark
+    echo "$((e - s)) cpu=$(cpu_ms)$err"
 }
 for k in usage json auto; do run "$OLD" $k >/dev/null; run "$NEW" $k >/dev/null; done
 for ((i = 0; i < N; i++)); do
@@ -80,10 +81,8 @@ for ((i = 0; i < N; i++)); do
 done | tee "$tmp/out"
 for k in usage json auto; do
     for v in old new; do
-        awk -v v="$v" -v k="$k" '$1 == v && $2 == k {print $3}' "$tmp/out" | sort -n | awk -v v="$v" -v k="$k" '
-            {a[NR] = $1}
-            END {m = NR % 2 ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2
-                 printf "%s %s: %d回 中央値 %s ms（%s〜%s ms）\n", v, k, NR, m, a[1], a[NR]}'
+        echo "$v $k 壁時計: $(awk -v v="$v" -v k="$k" '$1 == v && $2 == k {print $3}' "$tmp/out" | med_range)"
+        echo "$v $k CPU: $(awk -v v="$v" -v k="$k" '$1 == v && $2 == k {sub("cpu=", "", $4); print $4}' "$tmp/out" | med_range)"
     done
 done
 
