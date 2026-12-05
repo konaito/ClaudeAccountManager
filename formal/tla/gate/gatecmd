@@ -1,10 +1,12 @@
 #!/bin/bash
-# cam49-gate: 本物のコマンドの前で合図のファイルを待つだけの偽物（find、mkdir、rmdir、mktemp、chmod の名前でリンクして使う）。
+# cam49-gate: 本物のコマンドの前で合図のファイルを待つだけの偽物（find、mkdir、rmdir、mktemp、chmod、mv、rm の名前でリンクして使う）。
 # 結果は本物のまま返す。時刻をずらすだけで、引数も標準入出力も変えない。
 # GATE_DIR が無いか、どの引数にも GATE_MATCH が含まれないときは、何もせずに本物を呼ぶ。
 # 合う呼び出しは「<GATE_ID>.<名前>.<回数>」を鍵に、GATE_DIR/log へ時刻つきで start と end を残す。
 # GATE_DIR/wait.<鍵> があれば、その中に1行ずつ書いたファイル名が GATE_DIR にそろうまで待つ（GATE_TIMEOUT 秒で打ち切り、timeout を記録）。
 # 始めに GATE_DIR/start.<鍵>、終わりに GATE_DIR/done.<鍵> を作る。
+# GATE_DIR/after.<鍵> があれば、本物を呼んで done.<鍵> を作った後、戻る前に同じように待つ（mkdir の直後で止めるときに使う。issue #77）。
+# 待つファイルの行に「a|b」と書くと、どれか1つがそろえば進む（直す前と後の cam で、同じ所を別の名前のコマンドが通るときに使う）。
 name=${0##*/}
 real=""
 for d in /bin /usr/bin /usr/sbin /sbin; do
@@ -23,18 +25,30 @@ n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$cf"
 key="$id.$name.$n"
 echo "$(now) start $key $*" >>"$GATE_DIR/log"
 : >"$GATE_DIR/start.$key"
-if [[ -f "$GATE_DIR/wait.$key" ]]; then
-    limit=$(( ${GATE_TIMEOUT:-8} * 20 ))
+# any_of <行>: 行の「|」で区切ったファイルのどれかがあれば真
+any_of() {
+    local IFS='|' f
+    for f in $1; do [[ -e "$GATE_DIR/$f" ]] && return 0; done
+    return 1
+}
+# wait_list <ファイル> <見出し>: ファイルの各行がそろうまで待つ
+wait_list() {
+    local limit=$(( ${GATE_TIMEOUT:-8} * 20 )) w i
     while IFS= read -r w; do
         [[ -n "$w" ]] || continue
         i=0
-        while [[ ! -e "$GATE_DIR/$w" ]]; do
-            (( i++ >= limit )) && { echo "$(now) timeout $key waiting $w" >>"$GATE_DIR/log"; break; }
+        while ! any_of "$w"; do
+            (( i++ >= limit )) && { echo "$(now) timeout $2 waiting $w" >>"$GATE_DIR/log"; break; }
             /bin/sleep 0.05
         done
-    done <"$GATE_DIR/wait.$key"
-fi
+    done <"$1"
+}
+[[ -f "$GATE_DIR/wait.$key" ]] && wait_list "$GATE_DIR/wait.$key" "$key"
 "$real" "$@"; rc=$?
 echo "$(now) end $key rc=$rc" >>"$GATE_DIR/log"
 : >"$GATE_DIR/done.$key"
+if [[ -f "$GATE_DIR/after.$key" ]]; then
+    wait_list "$GATE_DIR/after.$key" "$key(after)"
+    echo "$(now) after $key" >>"$GATE_DIR/log"
+fi
 exit $rc
