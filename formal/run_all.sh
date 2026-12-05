@@ -44,12 +44,13 @@ for a in "${areas[@]}"; do
             ;;
         misc)
             run misc/names 0 uvpy formal/misc/names.py
-            run misc/perm_e1 1 python3 formal/misc/perm_e1.py 4   # E1 の反例（issue #57）
+            run misc/perm_e1 0 python3 formal/misc/perm_e1.py 4   # E1。反例（issue #57）は PR #74 で直した
             ;;
         repro)
             for f in "$ROOT"/formal/repro/*.sh; do
                 case "$(basename "$f")" in
                     L3-user-line-dropped.sh) want=0 ;;   # 反例ではなく、#73 で意図どおりと決めた動きの確かめ
+                    E1-perm-escalation.sh | L1-remove-cam.sh | L4-alias-cycle.sh) want=0 ;;   # PR #74 で直した反例（#57、#58、#59）
                     *) want=1 ;;
                 esac
                 run "repro/$(basename "$f" .sh)" "$want" bash "$f"
