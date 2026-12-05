@@ -1,8 +1,9 @@
 #!/bin/bash
 # formal/tla の全検査を流し直す。TLC のモデル検査（Lock・Refresh・CamBar）と、本物の cam での再現（formal/repro）。
 # 終了コード: 0 = 全部の検査が RESULT.md の判定どおりの結果になった（反例は反例として出た、通るものは通った）
-#             Lock.tla は #72 で直す前のロックのモデルのままなので、TLC の Lock_* は直す前の反例を出すのが見込み。
-#             本物の cam での再現（S10、S11、S12）は #72 で直ったので 0 が見込み
+#             Lock.tla は #72 のロック（pid、生死の確認、.sync.break）と #77 で直した解放を写す（#76）。Lock_v72_* は #72 の解放の
+#             反例（#77）、Lock_fix_* は直した解放。Lock_fix_4cams・nopid・nobreak は、直した後にも残る穴と前提を示す反例が見込み。
+#             本物の cam での再現（S10、S11、S12）は直ったので 0 が見込み。S10-release-window は 7381f8d の cam で 1 になることも見る
 #             1 = どれかが RESULT.md と違う結果になった（cam が直った、またはモデルや再現が壊れた）
 # 判定ごとの出力は /Users/konaito/Documents/cam/artifacts/issue-49/tla/ に残す。所要は約4分（CamBar_safety が約3分）。
 # TLC は TLA2TOOLS（既定 ~/.cache/cam49/tla-v1.8.0/tla2tools.jar）と JAVA（既定 /opt/homebrew/opt/openjdk/bin/java）を使う。
@@ -36,15 +37,29 @@ repro() {
     if [[ $rc == "$want" ]]; then echo "ok   再現 $s: 終了コード ${rc}（$(tail -1 "$ART/${s%.sh}.out")）"; else echo "DIFF 再現 $s: 期待 ${want}、実際 ${rc}（$ART/${s%.sh}.out）"; bad=1; fi
 }
 
+# repro_old <コミット> <スクリプト> <期待する終了コード> : そのコミットの cam で再現を流す
+repro_old() {
+    local c="$1" s="$2" want="$3" rc cam
+    cam="$META/cam-$c"
+    git -C "$HERE" show "$c:cam" >"$cam" 2>/dev/null && chmod +x "$cam" || { echo "DIFF 再現 $s（$c の cam）: cam を取り出せない"; bad=1; return; }
+    GATE_CAM="$cam" GATE_ART="$ART/old-$c" "$REPRO/$s" >"$ART/${s%.sh}.$c.out" 2>&1; rc=$?
+    if [[ $rc == "$want" ]]; then echo "ok   再現 $s（$c の cam）: 終了コード ${rc}（$(tail -1 "$ART/${s%.sh}.$c.out")）"; else echo "DIFF 再現 $s（$c の cam）: 期待 ${want}、実際 ${rc}（$ART/${s%.sh}.$c.out）"; bad=1; fi
+}
+
 echo "## S10・S11（Lock.tla）"
-tlc Lock Lock_clean 0
-tlc Lock Lock_crash_mutex 12 Mutex
-tlc Lock Lock_crash_exit 12 NoExitBeforeSync
-tlc Lock Lock_holdover_mutex 12 Mutex
-tlc Lock Lock_holdover_release 12 NoExitAfterSync
-repro S10-stale-lock-double-holder.sh 0   # #72 で直った
-repro S10-holdover-double-holder.sh 0   # #72 で直った
-repro S11-stale-lock-race.sh 0   # #72 で直った
+tlc Lock Lock_v72_mutex 12 Mutex             # #72 の解放（pid を消してから rmdir）。#77 の穴
+tlc Lock Lock_v72_work 12 WorkMutex          # 同じ穴で、B と C が同時に同期する
+tlc Lock Lock_fix_mutex 0                    # #77 で直した解放。cam 3つ、どこでも止まる、残りから始める
+tlc Lock Lock_fix_live 0                     # S11: 止まらなかった cam は同期を終える
+tlc Lock Lock_fix_4cams_nobrkcrash 0         # cam 4つ。消す役の中では止まらない
+tlc Lock Lock_fix_4cams 12 Mutex             # 残る穴: 消す役の中で止まった cam の .sync.break（issue #79）
+tlc Lock Lock_fix_nopid 12 Mutex             # 前提 PidWithin1Min が要る
+tlc Lock Lock_fix_nobreak 12 Mutex           # 前提 BreakWithin1Min が要る
+repro S10-stale-lock-double-holder.sh 0      # #72 で直った
+repro S10-holdover-double-holder.sh 0        # #72 で直った
+repro S10-release-window-double-holder.sh 0  # #77 で直った
+repro_old 7381f8d S10-release-window-double-holder.sh 1   # 直す前の cam では再現する
+repro S11-stale-lock-race.sh 0               # #72 で直った
 echo "## R4 の並行（Refresh.tla）"
 tlc Refresh Refresh_once 12 AtMostOneRun
 tlc Refresh Refresh_overlap 12 NoOverlap

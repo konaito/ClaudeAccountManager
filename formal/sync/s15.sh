@@ -32,7 +32,7 @@ trust_cwd()|.claude.json を trust_write から replace_if_unchanged で書く�
 adopt_write_master()|~/.claude.json を replace_if_unchanged で書く（下で確かめる）
 replace_if_unchanged()|上の3つが渡したファイルを書く（下で順序を確かめる）
 sync_lock_clear_stale()|~/.cam/.sync.lock と ~/.cam/.sync.break の mkdir・rmdir と、ロックの中の pid の rm だけ
-sync_lock_release()|~/.cam/.sync.lock の中の pid の rm と rmdir だけ
+sync_lock_release()|~/.cam/.sync.lock を ~/.cam/.sync.lock.rel.<pid> へ mv し、その rm -rf だけ（#77）
 adopt()|プロファイルの <名前> を移す。<名前> は sync_profile が PER_ACCOUNT（.claude.json を含む）を飛ばした ~/.claude の名前だけ
 link_master()|リンクを張る・自分を指すリンクを消すだけ。sync_profile から PER_ACCOUNT 以外の名前で呼ばれる
 unlink_per_account()|~/.claude を指すリンクを消すだけ（実体は消さない）。.claude.json のリンクも消すが、書きはしない
