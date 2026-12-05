@@ -275,7 +275,13 @@ def main():
 
     bad = [n for n, v in results if v != "証明"]
     print(f"\n{len(results) - len(bad)}/{len(results)} 件が証明。証明でないもの: {bad}")
-    return 0 if not bad else 1
+    # 反例になると分かっているもの（issue #61）。これと違う結果になったら終了コード 1
+    expected = {n for n, _ in results if n.startswith(("A2b ", "A10b "))}
+    if set(bad) == expected:
+        print("見込みどおり（反例は A2b と A10b だけ。issue #61）")
+        return 0
+    print("見込みと違う。見込みの反例:", sorted(expected))
+    return 1
 
 
 if __name__ == "__main__":
