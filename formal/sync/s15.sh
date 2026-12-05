@@ -1,8 +1,9 @@
 #!/bin/bash
 # S15: cam が書く .claude.json は、同じフォルダの一時ファイルから mv で置き換え（rename なので読み手は書きかけを見ない）、権限は 600。
 # 1. 静的: cam の中の書き込み操作（mv、cp、tee、ln、rm、mkdir、chmod、リダイレクト）を関数ごとに全部挙げ、
-#    .claude.json に届きうるものが次の3つだけであることと、それぞれが「同じフォルダに mktemp → chmod 600 → mv」の順であることを確かめる。
-#    sync_claude_json（mv "$tmp" "$pj"）、trust_cwd（mv "$tmp" "$f"）、adopt_write_master（mv "$tmp" "$MASTER_JSON"）。
+#    .claude.json に届きうるものが次の3つだけであることと、どれも replace_if_unchanged で書き、replace_if_unchanged が
+#    「同じフォルダに mktemp → chmod 600 → mv」の順であることを確かめる（#56 で3つの書き込みを replace_if_unchanged にまとめた）。
+#    sync_claude_json（replace_if_unchanged "$pj"）、trust_cwd（trust_write を通して replace_if_unchanged "$f"）、adopt_write_master（replace_if_unchanged "$MASTER_JSON"）。
 #    ほかの関数が .claude.json に届かない理由は RESULT.md の S15 の行と、下の表の「理由」に書いた。
 # 2. 動的: 権限 644 の .claude.json を置いて cam sync と cam trust を走らせ、書かれたファイルが 600 で、一時ファイルが残らないことを見る。
 #    case.sh（S15:<ファイル>）と trust.sh（S15-mode）も、全ケースで書かれたファイルの権限を見ている。
@@ -26,15 +27,18 @@ while IFS='|' read -r fn why; do
     [[ -n "$fn" ]] || continue
     printf '  %-28s %s\n' "$fn" "$why"
 done <<'EOF'
-sync_claude_json()|.claude.json を書く（下で順序を確かめる）
-trust_cwd()|.claude.json を書く（下で順序を確かめる）
-adopt_write_master()|~/.claude.json を書く（下で順序を確かめる）
+sync_claude_json()|.claude.json を replace_if_unchanged で書く（下で確かめる）
+trust_cwd()|.claude.json を trust_write から replace_if_unchanged で書く（下で確かめる）
+adopt_write_master()|~/.claude.json を replace_if_unchanged で書く（下で確かめる）
+replace_if_unchanged()|上の3つが渡したファイルを書く（下で順序を確かめる）
+sync_lock_clear_stale()|~/.cam/.sync.lock と ~/.cam/.sync.break の mkdir・rmdir と、ロックの中の pid の rm だけ
+sync_lock_release()|~/.cam/.sync.lock の中の pid の rm と rmdir だけ
 adopt()|プロファイルの <名前> を移す。<名前> は sync_profile が PER_ACCOUNT（.claude.json を含む）を飛ばした ~/.claude の名前だけ
 link_master()|リンクを張る・自分を指すリンクを消すだけ。sync_profile から PER_ACCOUNT 以外の名前で呼ばれる
 unlink_per_account()|~/.claude を指すリンクを消すだけ（実体は消さない）。.claude.json のリンクも消すが、書きはしない
 unlink_self_loops()|~/.claude/<名前>/<名前> の自分を指すリンクを消すだけ
 sync_profile()|~/.claude に RUNTIME_DIRS のフォルダを作るだけ
-sync_all_claude_json()|~/.cam/.sync.lock の mkdir・rmdir だけ
+sync_all_claude_json()|~/.cam/.sync.lock の mkdir と、その中の pid だけ
 write_share_ledger()|~/.cam/shared-config.json
 write_ledger()|~/.cam/mcp-distributed.json
 write_ledger_from_master()|~/.cam/mcp-distributed.json（~/.claude.json は読むだけ）
@@ -58,7 +62,7 @@ seen=$(awk -F': ' '{print $2}' <<<"$listing" | sort -u)
 extra=$(comm -13 <(printf '%s\n' "$known") <(printf '%s\n' "$seen"))
 [[ -z "$extra" ]] && ok "書き込み操作のある関数は、全部上の表で分類した" || ng "表に無い関数が書いている: $extra"
 
-# .claude.json に書く3つ: 同じフォルダの mktemp → chmod 600 → mv の順
+# .claude.json に書く3つは replace_if_unchanged を呼ぶ。replace_if_unchanged は同じフォルダの mktemp → chmod 600 → mv の順
 order() {  # order <関数> <mktemp の行の正規表現> <mv の行の正規表現>
     local fn="$1" body nm nc nv
     body=$(awk -v f="$fn() {" '$0 == f {p=1} p {print NR": "$0} p && /^}/ {exit}' "$CAM")
@@ -71,9 +75,17 @@ order() {  # order <関数> <mktemp の行の正規表現> <mv の行の正規�
         ng "$fn: 順序を確かめられない（mktemp=$nm chmod=$nc mv=${nv}）"
     fi
 }
-order sync_claude_json 'mktemp "\$dir/\.claude\.json\.cam\.' 'mv "\$tmp" "\$pj"'
-order trust_cwd 'mktemp "\$f\.cam\.' 'mv "\$tmp" "\$f"'
-order adopt_write_master 'mktemp "\$HOME/\.claude\.json\.cam\.' 'mv "\$tmp" "\$MASTER_JSON"'
+order replace_if_unchanged 'mktemp "\$f\.cam\.' 'mv "\$tmp" "\$f"'
+calls() {  # calls <関数> <replace_if_unchanged に渡すファイルの変数>
+    local body
+    body=$(awk -v f="$1() {" '$0 == f {p=1} p {print} p && /^}/ {exit}' "$CAM")
+    if grep -qF "replace_if_unchanged \"$2\"" <<<"$body"; then ok "$1: replace_if_unchanged \"$2\" で書く"; else ng "$1: replace_if_unchanged \"$2\" を呼んでいない"; fi
+}
+calls sync_claude_json '$pj'
+calls trust_write '$f'
+body=$(awk -v f="trust_cwd() {" '$0 == f {p=1} p {print} p && /^}/ {exit}' "$CAM")
+grep -qF 'trust_write "$f" "$key"' <<<"$body" && ok "trust_cwd: trust_write \"\$f\" で書く" || ng "trust_cwd: trust_write を呼んでいない"
+calls adopt_write_master '$MASTER_JSON'
 # 書き込み先と一時ファイルが同じフォルダ: sync_claude_json の pj は "$dir/.claude.json"、adopt_write_master の MASTER_JSON は "$HOME/.claude.json"
 grep -q 'local dir="\$1" pj="\$1/.claude.json"' "$CAM" && ok "sync_claude_json の pj は \$dir/.claude.json（一時ファイルと同じフォルダ）" || ng "sync_claude_json の pj の定義が変わった"
 grep -q '^MASTER_JSON="\$HOME/.claude.json"$' "$CAM" && ok "MASTER_JSON は \$HOME/.claude.json（一時ファイルと同じフォルダ）" || ng "MASTER_JSON の定義が変わった"

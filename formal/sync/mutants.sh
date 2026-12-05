@@ -27,11 +27,11 @@ c_mo=$(cd "$ROOT" && uv run --quiet python formal/sync/gen.py model | jq -c 'sel
 mut ledger-ignored 's/\(\.key as \$k \| \$l \| index\(\$k\) \| not\)/true/' '"S3' "$SYNC_DIR/case.sh" "$c_s3"
 mut no-adopt 's/if \$adopt == 1 then/if false then/' '"S2"|"S1' "$SYNC_DIR/case.sh" "$c_s2"
 mut no-trust-copy 's/\| reduce \$t\[\] as \$p \(\.; \.projects\[\$p\]\.hasTrustDialogAccepted = true\)//' '"S4-union"' "$SYNC_DIR/case.sh" "$c_tr"
-mut mode-644 's/(tmp=\$\(mktemp "\$dir\/\.claude\.json\.cam\.XXXXXX"\)\n\s*jq \. <<<"\$new" >"\$tmp"\n\s*)chmod 600/${1}chmod 644/' '"S15:' "$SYNC_DIR/case.sh" "$c_s2"
+mut mode-644 's/(tmp=\$\(mktemp "\$f\.cam\.XXXXXX"\) \|\| return 2\n\s*if ! printf .*? \|\| ! )chmod 600/${1}chmod 644/' '"S15:' "$SYNC_DIR/case.sh" "$c_s2"
 mut drop-unmanaged 's/\| if \$c == null then \. else apply_share\(\$c\) end/| del(.numStartups) | if \$c == null then . else apply_share(\$c) end/' '"S9"' "$SYNC_DIR/case.sh" "$c_s2"
 mut share-keeps-old 's/\[first\(\$ko\[\] \| sel \| select\(\. != \$base\)\)\]/[]/' '"S7"|"S8' "$SYNC_DIR/case.sh" "$c_top"
 # 中身が同じでも書く変異は、2回目は need が空で sync_claude_json が呼ばれないので S5 には出ず、S6（D が全ファイル）で落ちる
-mut always-write 's/\[\[ "\$new" == "\$cur" && -f "\$pj" \]\] && return 0/true/' '"S5:|"S6"' "$SYNC_DIR/case.sh" "$c_s2"
+mut always-write 's/\[\[ "\$new" == "\$cur" && \$had == 1 \]\] && return 0/true/' '"S5:|"S6"' "$SYNC_DIR/case.sh" "$c_s2"
 mut ledger-always-written 's/\$sh\.ledger == \(\$ledger \| rtrimstr\("\\n"\)\)/false/' '"S5:\.cam/shared-config\.json"' "$SYNC_DIR/case.sh" "$c_s2"
 mut model-overwrites-user 's/elif \$p != "" then \{unpin: true\}/elif \$p != "" then {set: "m-new", from: \$s.model}/' '"S16"' "$SYNC_DIR/case.sh" "$c_mo"
 mut pa-linked 's/per_account "\$f" && continue/false \&\& continue/' 'S14-pa-link' "$SYNC_DIR/links.sh" one foo.lock file absent

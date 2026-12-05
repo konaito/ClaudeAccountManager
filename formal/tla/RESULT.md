@@ -1,5 +1,11 @@
 # formal/tla の結果（issue #49、S10 S11 S12 R4（並行） B1 B2 B3）
 
+## #72（#54 #55 #56 #60）の後
+
+#72 で同期のロックと書き込みの重なりを直し、本物の cam での再現5本（S10-stale-lock-double-holder、S10-holdover-double-holder、S11-stale-lock-race、S12-profile-overwrite、S12-master-overwrite）は終了コード 0 になった。直す前の cam（8c1b562）では5本とも 1 だった。`run.sh` は5本に 0 を見込む。
+Lock.tla は直す前のロックを写したモデルのままで、TLC の Lock_* は直す前の反例を出すのが見込み。pid、`.sync.break` の排他、pid を見てからの手放しは写していない。新しい作りを TLC で調べ直すのは #76。
+下の表は #49 のときの判定で、行番号は 00d59a1 の cam のもの。
+
 対象は worktree の cam（00d59a1 と同じ中身）と menubar/Sources/CamBar（main.swift、Poll.swift）。main（ad51836、#47 と #63）を取り込んだ後も、モデルが写した refresh_one・cmd_sync・sync_claude_json・trust_cwd は中身が変わっていない（関数の本文を diff で比べた）。#47 が変えたのは648行より後で、1〜647行は行番号も同じ。menubar は変わっていない。
 道具は TLC（tla2tools.jar v1.8.0、版の表示 2026.12.03.193208、sha256 05d7411488abe0abaa2a9f6c8cbb2a1cfa5003e25775b3b8e4c80999bb32f63e、
 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar を ~/.cache/cam49/tla-v1.8.0/ に置いた）と、OpenJDK 27。
