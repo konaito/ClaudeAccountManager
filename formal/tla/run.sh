@@ -1,6 +1,8 @@
 #!/bin/bash
 # formal/tla の全検査を流し直す。TLC のモデル検査（Lock・Refresh・CamBar）と、本物の cam での再現（formal/repro）。
 # 終了コード: 0 = 全部の検査が RESULT.md の判定どおりの結果になった（反例は反例として出た、通るものは通った）
+#             Lock.tla は #72 で直す前のロックのモデルのままなので、TLC の Lock_* は直す前の反例を出すのが見込み。
+#             本物の cam での再現（S10、S11、S12）は #72 で直ったので 0 が見込み
 #             1 = どれかが RESULT.md と違う結果になった（cam が直った、またはモデルや再現が壊れた）
 # 判定ごとの出力は /Users/konaito/Documents/cam/artifacts/issue-49/tla/ に残す。所要は約4分（CamBar_safety が約3分）。
 # TLC は TLA2TOOLS（既定 ~/.cache/cam49/tla-v1.8.0/tla2tools.jar）と JAVA（既定 /opt/homebrew/opt/openjdk/bin/java）を使う。
@@ -40,16 +42,16 @@ tlc Lock Lock_crash_mutex 12 Mutex
 tlc Lock Lock_crash_exit 12 NoExitBeforeSync
 tlc Lock Lock_holdover_mutex 12 Mutex
 tlc Lock Lock_holdover_release 12 NoExitAfterSync
-repro S10-stale-lock-double-holder.sh 1
-repro S10-holdover-double-holder.sh 1
-repro S11-stale-lock-race.sh 1
+repro S10-stale-lock-double-holder.sh 0   # #72 で直った
+repro S10-holdover-double-holder.sh 0   # #72 で直った
+repro S11-stale-lock-race.sh 0   # #72 で直った
 echo "## R4 の並行（Refresh.tla）"
 tlc Refresh Refresh_once 12 AtMostOneRun
 tlc Refresh Refresh_overlap 12 NoOverlap
 repro R4-concurrent-refresh.sh 1
 echo "## S12"
-repro S12-profile-overwrite.sh 1
-repro S12-master-overwrite.sh 1
+repro S12-profile-overwrite.sh 0   # #72 で直った
+repro S12-master-overwrite.sh 0   # #72 で直った
 echo "## B1・B2・B3（CamBar.tla）"
 tlc CamBar CamBar_safety 0
 tlc CamBar CamBar_live 0

@@ -6,8 +6,8 @@ ROOT=$(cd "$SYNC_DIR/../.." && pwd)
 # 変異試験（mutants.sh）のときだけ、壊した写しを CAM49_CAM で渡す
 CAM="${CAM49_CAM:-$ROOT/cam}"
 # 検査の対象の cam の sha256。並行する子が worktree の cam を書き換えたら、検査の対象が変わるので中断する
-# 00d59a1 の cam は a2ff1e98…5df0。今の値は main（ad51836、#47 と #63）を取り込んだ後の cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=642d8decfc7a91fc5cd39878d9792a0f35b9a88322b25bc5cac2b4d7e248e6b4
+# 00d59a1 の cam は a2ff1e98…5df0、main（ad51836、#47 と #63）を取り込んだ後は 642d8dec…48e6b4。今の値は #72（#54 #55 #56 #60）の cam のもの。cam を直したら、流し直す前にここを直す
+CAM_SHA_EXPECTED=5c0b49b7b9c46c141ee60a5de3bd3394d61186e265e1e109fef17c681b3e524c
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

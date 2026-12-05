@@ -30,4 +30,5 @@ Preconditions:
 
 - `--json` だけのときは整形した複数行、`--refresh` のときは1行に1件。CamBar は `--refresh` の形を読む
 - `fetched_at` は偽の date で固定される。本物の時刻にはならない
+- `CAM_TEST_NOW` を渡すと、`fetched_at` はその値になり、cam auto が控えの古さを決める時刻と同じになる（#60）。`scripts/drive.sh mixed CAM_TEST_NOW=1796221918 -- usage --json` で `jq .fetched_at` が `1796221918`
 - 偽の claude はトークンを延ばさないので、`--refresh` の更新は「更新されなかった」で終わる。延ばす偽物は `tests/usage_refresh_test.sh` にある

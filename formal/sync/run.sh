@@ -1,6 +1,6 @@
 #!/bin/bash
 # formal/sync の全検査を流し直し、RESULT.md の判定どおりかを終了コードで返す。
-#   0 = RESULT.md のとおり（既知の反例だけが出て、ほかの性質は全ケースで通った。反例の再現は全部「不具合あり」の 1 を返した）
+#   0 = RESULT.md のとおり（既知の反例だけが出て、ほかの性質は全ケースで通った。反例の再現は「不具合あり」の 1 を返し、#72 で直った S2 の再現は 0 を返した）
 #   1 = RESULT.md と違う（新しい落ち方が出た、既知の反例が消えた、ケース数が合わない）
 #   2 = 中断（偽 HOME を作れない、cam の中身が lib.sh の CAM_SHA_EXPECTED と違う）
 # 使い方: formal/sync/run.sh [--quick]   --quick は sweep を流さず、$ART にある前回の結果を数え直す
@@ -31,7 +31,9 @@ for g in mcp trust top lm gh ext model; do
     have=$(wc -l <"$f" | tr -d ' ')
     [[ "$have" == "$want" ]] || bad "$g: 結果 $have 行、ケース $want 件"
     case "$g" in
-        gh) allow='. != "S6" and (startswith("EXIT1:5") | not) and . != "S7" and . != "S8" and . != "S8m"' ;;
+        # EXIT2:5 は、1回目が S7 の jq の失敗で止まって残したロックを、2回目が pid の無いプロセスのロックとしてすぐ消し（#55）、
+        # 同じ失敗でもう一度止まるもの。前の版は1分待つ間ロック無しで進み、共通の項目を飛ばしていたので 0 で終わっていた
+        gh) allow='. != "S6" and (startswith("EXIT1:5") | not) and (startswith("EXIT2:5") | not) and . != "S7" and . != "S8" and . != "S8m"' ;;
         top) allow='. != "S5:.cam/shared-config.json" and . != "S6"' ;;
         *) allow='. != "S5:.cam/shared-config.json"' ;;
     esac
@@ -104,8 +106,18 @@ echo "== S15"
 [[ ${PIPESTATUS[0]} == 0 ]] || bad "s15.sh が落ちた"
 
 echo
+echo "== 直った反例の再現（#72 で直った。0 を期待）"
+for r in S2-lockless-mcp-loss; do
+    s="$ROOT/formal/repro/$r.sh"
+    [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
+    "$s" >"$ART/repro-$r.out" 2>&1; e=$?
+    echo "   $r: 終了コード ${e}（$(tail -1 "$ART/repro-$r.out")）"
+    [[ $e == 0 ]] || bad "$r: 終了コード ${e}（0 を期待）"
+done
+
+echo
 echo "== 反例の再現（不具合ありの 1 を期待）"
-for r in S2-lockless-mcp-loss S5-fresh-ledger-rewrite S6-explicit-null-need S7-nonobject-githubRepoPaths S16-pin-indistinguishable \
+for r in S5-fresh-ledger-rewrite S6-explicit-null-need S7-nonobject-githubRepoPaths S16-pin-indistinguishable \
          S14-foreign-link-kept S14-relative-per-account-link S14-cam-replaced-in-master S17-home-git-root; do
     s="$ROOT/formal/repro/$r.sh"
     [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
