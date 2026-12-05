@@ -2,7 +2,7 @@
 
 ## #77・#76 の後（Lock.tla の書き直し）
 
-Lock.tla を、#72 のロック（mkdir、pid の書き込み、kill -0 での生死の確認、`.sync.break`）と #77 で直した解放を写すモデルに書き直した（#76）。定数 Rename で解放を選ぶ。FALSE は #72（7381f8d）の「rm -f pid → rmdir」、TRUE は #77 で直した「pid を入れたまま mv "$lock" "$lock.rel.$$" → 変えた先を rm -rf」。
+Lock.tla を、#72 のロック（mkdir、pid の書き込み、kill -0 での生死の確認、`.sync.break`）と #77 の PR の直しを写すモデルに書き直した（#76）。定数 Rename で解放を選ぶ。FALSE は #72（7381f8d）の「rm -f pid → rmdir」、TRUE は #77 で直した「pid を入れたまま mv "$lock" "$lock.rel.$$" → 変えた先を rm -rf」。定数 PidReread で sync_lock_stale を選ぶ。FALSE は #72 の「pid を読み、kill -0 が通らなければ古い」、TRUE は「kill -0 が通らなければ pid を読み直し、同じ pid のときだけ古い」。pid の読み取りと kill -0 は別の歩みにした（読んだ pid は seen に覚える）。
 時間の経過は、ロックと `.sync.break` の mtime が1分を超える歩みで、いつでも起きる（cam がどこで止まってもよい）。前提を2つ、定数で選べるようにした。PidWithin1Min は「生きている cam は mkdir から1分以内に pid を書く」、BreakWithin1Min は「生きている cam は `.sync.break` を1分以内に手放す」。どちらも cam のコメントにある決まり（pid の無いロックと `.sync.break` を1分で古いとみなす）の前提で、外すと反例が出る。
 pid を消すとロックの mtime は新しくなる（2026-12-05 に APFS で確かめた）。モデルもそう写した。だから #77 の穴が開くのは、A が rm と rmdir の間で1分を超えて止まったときだけになる。
 
@@ -10,11 +10,12 @@ TLC の結果（`formal/tla/run.sh`、出力は artifacts/issue-49/tla/tlc/Lock_
 
 | 設定 | 解放 | 範囲 | 結果 |
 |---|---|---|---|
-| Lock_v72_mutex | #72 | cam 3つ、止まらない、残りなし、前提2つあり | Mutex が破れる（終了コード 12）。A が pid を消した後、rmdir の前で1分を超え、C が古いロックとして消して取り、A の rmdir が C の空のロックを消す（#77） |
+| Lock_v72_mutex | #72（Rename、PidReread とも FALSE） | cam 3つ、止まらない、残りなし、前提2つあり | Mutex が破れる（終了コード 12）。A が pid を消した後、rmdir の前で1分を超え、C が古いロックとして消して取り、A の rmdir が C の空のロックを消す（#77） |
 | Lock_v72_work | #72 | 同上 | WorkMutex が破れる。同じ穴で、2つの cam が got=1 のまま同時に同期する |
-| Lock_fix_mutex | 直した後 | cam 3つ、どの行でも止まる（消す役の中も）、前の cam の残り（ロックの pid あり・なし、古い・新しい、`.sync.break`）から始める、前提2つあり | 通る。77,254 状態（深さ31）。Mutex と WorkMutex |
-| Lock_fix_live | 直した後 | 同上、cam の歩みに弱い公平性 | 通る。77,254 状態。SyncEnds（止まらなかった cam はいつか終わる。S11） |
-| Lock_fix_4cams_nobrkcrash | 直した後 | cam 4つ、どの行でも止まる（消す役の中は除く）、残りから始める（`.sync.break` の残りは除く）、前提2つあり | 通る。790,244 状態（深さ41）。Mutex と WorkMutex |
+| Lock_rename_only_mutex | 解放だけ直す（Rename=TRUE、PidReread=FALSE） | cam 3つ、止まらない、残りなし、前提2つあり | Mutex が破れる。C が消す役の中で A の pid を読んだ後、A が mv で手放して終わり、B が mkdir する。C の kill -0 は A が終わったので通らず、C は B のロックを消す。#72 の cam にもある並びで、#77 の PR で pid の読み直しを足して直した |
+| Lock_fix_mutex | 直した後（Rename、PidReread とも TRUE。以下同じ） | cam 3つ、どの行でも止まる（消す役の中も）、前の cam の残り（ロックの pid あり・なし、古い・新しい、`.sync.break`）から始める、前提2つあり | 通る。449,005 状態。Mutex と WorkMutex |
+| Lock_fix_live | 直した後 | 同上、cam の歩みに弱い公平性 | 通る。449,005 状態。SyncEnds（止まらなかった cam はいつか終わる。S11） |
+| Lock_fix_4cams_nobrkcrash | 直した後 | cam 4つ、どの行でも止まる（消す役の中は除く）、残りから始める（`.sync.break` の残りは除く）、前提2つあり | 通る。27,490,544 状態（6 workers で約4分）。Mutex と WorkMutex |
 | Lock_fix_4cams | 直した後 | cam 4つ、消す役の中でも止まる、`.sync.break` の残りも含む | Mutex が破れる（#79）。古い `.sync.break` を2つの cam が古いと見て、後の rmdir が別の cam の新しい `.sync.break` を消し、消す役が2つになる |
 | Lock_fix_nopid | 直した後 | Lock_fix_mutex から前提 PidWithin1Min を外す | Mutex が破れる。mkdir と pid の書き込みの間で1分を超えると、ほかの cam が消して取る |
 | Lock_fix_nobreak | 直した後 | Lock_fix_mutex から前提 BreakWithin1Min を外す | Mutex が破れる。消す役の中で pid を読んで（まだ無い）から find までに1分を超えると、その間に pid を書いて同期している cam のロックを、古い pid なしのロックとして消す |

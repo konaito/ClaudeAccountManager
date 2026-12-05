@@ -2,10 +2,10 @@
 # formal/tla の全検査を流し直す。TLC のモデル検査（Lock・Refresh・CamBar）と、本物の cam での再現（formal/repro）。
 # 終了コード: 0 = 全部の検査が RESULT.md の判定どおりの結果になった（反例は反例として出た、通るものは通った）
 #             Lock.tla は #72 のロック（pid、生死の確認、.sync.break）と #77 で直した解放を写す（#76）。Lock_v72_* は #72 の解放の
-#             反例（#77）、Lock_fix_* は直した解放。Lock_fix_4cams・nopid・nobreak は、直した後にも残る穴と前提を示す反例が見込み。
+#             反例（#77）、Lock_rename_only は解放だけ直した作りの反例、Lock_fix_* は解放と pid の読み直しを直した作り。Lock_fix_4cams・nopid・nobreak は、直した後にも残る穴と前提を示す反例が見込み。
 #             本物の cam での再現（S10、S11、S12）は直ったので 0 が見込み。S10-release-window は 7381f8d の cam で 1 になることも見る
 #             1 = どれかが RESULT.md と違う結果になった（cam が直った、またはモデルや再現が壊れた）
-# 判定ごとの出力は /Users/konaito/Documents/cam/artifacts/issue-49/tla/ に残す。所要は約4分（CamBar_safety が約3分）。
+# 判定ごとの出力は /Users/konaito/Documents/cam/artifacts/issue-49/tla/ に残す。所要は約12分（Lock_fix_4cams_nobrkcrash と Lock_fix_4cams が合わせて約7分、CamBar_safety が約3分）。
 # TLC は TLA2TOOLS（既定 ~/.cache/cam49/tla-v1.8.0/tla2tools.jar）と JAVA（既定 /opt/homebrew/opt/openjdk/bin/java）を使う。
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -49,7 +49,8 @@ repro_old() {
 echo "## S10・S11（Lock.tla）"
 tlc Lock Lock_v72_mutex 12 Mutex             # #72 の解放（pid を消してから rmdir）。#77 の穴
 tlc Lock Lock_v72_work 12 WorkMutex          # 同じ穴で、B と C が同時に同期する
-tlc Lock Lock_fix_mutex 0                    # #77 で直した解放。cam 3つ、どこでも止まる、残りから始める
+tlc Lock Lock_rename_only_mutex 12 Mutex     # 解放だけ直し、pid の読み直しが無い。読んでから kill -0 までにロックが替わる
+tlc Lock Lock_fix_mutex 0                    # #77 で直した解放と pid の読み直し。cam 3つ、どこでも止まる、残りから始める
 tlc Lock Lock_fix_live 0                     # S11: 止まらなかった cam は同期を終える
 tlc Lock Lock_fix_4cams_nobrkcrash 0         # cam 4つ。消す役の中では止まらない
 tlc Lock Lock_fix_4cams 12 Mutex             # 残る穴: 消す役の中で止まった cam の .sync.break（issue #79）

@@ -124,6 +124,26 @@ else
     ng "#77: A が名前を手放す行に、ロックを持ったまま来た"
 fi
 
+# 8. pid を読んでから kill -0 までの間に、持ち主が手放して終わり、別の cam が取り直したロックを、古いとみなさない（#77 の TLC）。
+#    sync_lock_stale は bash の組み込み（$(<…) と kill）だけで読むので、合図では止められない。cam から関数を取り出し、
+#    kill を「呼ばれた時点でロックを別の cam のものに替えて、失敗を返す」関数に差し替えて呼ぶ
+reset
+fn=$(awk '/^sync_lock_stale\(\) \{/ {p=1} p {print} p && /^}/ {exit}' "$CAM")
+if [[ -z "$fn" ]]; then
+    ng "読み直し: cam から sync_lock_stale を取り出せない"
+else
+    mkdir "$LOCK"; echo 11111 >"$LOCK/pid"
+    r=$( eval "$fn"
+         kill() { echo 22222 >"$LOCK/pid"; return 1; }   # 読んだ 11111 は終わり、22222 の cam が取り直した
+         if sync_lock_stale "$LOCK"; then echo 古い; else echo 古くない; fi )
+    check "読み直し: kill -0 の間にロックが替わったら、古いとみなさない" "$r" 古くない
+    rm -rf "$LOCK"; mkdir "$LOCK"; echo 11111 >"$LOCK/pid"
+    r=$( eval "$fn"
+         kill() { return 1; }   # 11111 は終わっていて、ロックはそのまま
+         if sync_lock_stale "$LOCK"; then echo 古い; else echo 古くない; fi )
+    check "読み直し: 止まった cam のロックがそのままなら、古いとみなす" "$r" 古い
+fi
+
 # 5. 書き込みの重なり（#56）: cam が ceo の .claude.json を読んでから置き換えるまでに別のプロセスが書いても、その値は消えない
 reset
 "$CAM" sync ceo >/dev/null 2>&1

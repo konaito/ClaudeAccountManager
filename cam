@@ -207,7 +207,7 @@ sync_profile() {
 # ロックは ~/.cam/.sync.lock のフォルダで、取れたかは mkdir の結果だけで決める。取った cam は中の pid に自分の pid を書く。
 # 手放すときは、pid を入れたまま名前を変えてから消す（sync_lock_release、issue #77）。
 # 止まった cam が残したロックは次のどちらかで、消してよい。
-#   - pid がある: その pid のプロセスが無い（kill -0 が通らない）。生きていれば、何分たっていても消さない
+#   - pid がある: その pid のプロセスが無く（kill -0 が通らない）、読み直しても同じ pid のまま。生きていれば、何分たっていても消さない
 #   - pid が無い: 1分より古い（前の版の cam のロック、mkdir の直後に止まった cam）。pid が無くても新しいものは、
 #     mkdir してから pid を書くまでの間なので消さない
 # 消すのは、別の排他（~/.cam/.sync.break の mkdir）を取ってから、古いかをもう一度確かめた後だけにする。
@@ -221,7 +221,12 @@ sync_lock_stale() {
     [[ -d "$lock" ]] || return 1
     [[ -f "$lock/pid" ]] && { pid=$(<"$lock/pid") || pid=""; } 2>/dev/null
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
-        ! kill -0 "$pid" 2>/dev/null
+        kill -0 "$pid" 2>/dev/null && return 1
+        # pid を読んでから kill -0 までの間に、持ち主が手放して終わり、別の cam が取り直していることがある。
+        # 読み直して同じ pid のときだけ、止まった cam の残りとみなす（#77 の TLC で見つけた並び。Lock.tla の PidReread）
+        local now=""
+        [[ -f "$lock/pid" ]] && { now=$(<"$lock/pid") || now=""; } 2>/dev/null
+        [[ "$now" == "$pid" ]]
         return
     fi
     [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]

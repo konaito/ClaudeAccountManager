@@ -4,6 +4,10 @@
 \* 定数 Rename で解放の作りを選ぶ。
 \*   FALSE: #72（7381f8d）の解放。中の pid が自分なら rm -f "$lock/pid" をしてから rmdir "$lock"
 \*   TRUE : #77 で直した解放。中の pid が自分なら、pid を入れたまま mv "$lock" "$lock.rel.$$" で名前を変え、変えた先を消す
+\* 定数 PidReread で sync_lock_stale の作りを選ぶ。
+\*   FALSE: #72 の作り。pid を読み、kill -0 が通らなければ古いとみなす
+\*   TRUE : #77 の PR で直した作り。kill -0 が通らなければ pid を読み直し、同じ pid のままのときだけ古いとみなす
+\*          （読んでから kill -0 までに持ち主が手放して終わり、別の cam が取り直していると、前の作りはその新しいロックを消した）
 \* ディスクにあるもの:
 \*   lockDir  .sync.lock のディレクトリを mkdir した cam（None は無い、Leftover は前に止まった cam の残り）
 \*   lockPid  .sync.lock/pid の中身（None は無い、Dead は止まったプロセスの pid、cam の名前はその cam の pid）
@@ -16,13 +20,14 @@
 \*   PidWithin1Min   生きている cam は、mkdir してから1分以内に pid を書く（pid の無いロックを1分で古いとみなす決まりの前提）
 \*   BreakWithin1Min 生きている cam は、.sync.break を mkdir してから1分以内に手放す（.sync.break を1分で古いとみなす決まりの前提）
 \* 各 cam は1回だけ sync_all_claude_json を通る。pc と cam のコードの対応:
-\*   chk      sync_lock_clear_stale の最初の sync_lock_stale の前半。-d、pid を読む、kill -0
-\*   chkfind  同じく後半。pid が無いときの find -mmin +1
+\*   chk      sync_lock_clear_stale の最初の sync_lock_stale。-d と pid の読み取り（読んだ pid は seen に覚える）
+\*   chkkill  同じく kill -0 "$pid"（seen の生死を見る）
+\*   chkre    同じく PidReread のときの pid の読み直し
+\*   chkfind  同じく pid が無いときの find -mmin +1
 \*   brk      mkdir "$brk"
 \*   brkfind  mkdir "$brk" に失敗したときの find "$brk" -mmin +1
 \*   brkrm    同じく rmdir "$brk"（古いと見た .sync.break を消す。消すのは、そのときそこにあるもの）
-\*   rchk     .sync.break を持ったまま sync_lock_stale を読み直す（前半）
-\*   rchkfind 同じく後半
+\*   rchk     .sync.break を持ったまま sync_lock_stale をもう一度通る（rchkkill、rchkre、rchkfind は chk と同じ）
 \*   rmpid    rm -f "$lock/pid"
 \*   rmlock   rmdir "$lock"（中が空のときだけ消える）
 \*   brkrel   rmdir "$brk"
@@ -36,14 +41,15 @@
 \*   crashed  kill などで止まった。持っていたロックや .sync.break は残り、pid は死んだものになる
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS Cams, MaxTries, Rename, CanCrash, CrashInBrk, LeftoverInit, PidWithin1Min, BreakWithin1Min
+CONSTANTS Cams, MaxTries, Rename, PidReread, CanCrash, CrashInBrk, LeftoverInit, PidWithin1Min, BreakWithin1Min
 
 None == "none"
 Dead == "dead"
 Leftover == "leftover"
 
-VARIABLES lockDir, lockPid, lockOld, brk, brkOld, pc, got, tries, freshInBrk
-vars == <<lockDir, lockPid, lockOld, brk, brkOld, pc, got, tries, freshInBrk>>
+VARIABLES lockDir, lockPid, lockOld, brk, brkOld, pc, got, tries, freshInBrk, seen
+vars == <<lockDir, lockPid, lockOld, brk, brkOld, pc, got, tries, freshInBrk, seen>>
+\* seen[c]: c が sync_lock_stale で最後に読んだ pid（kill -0 と読み直しで使う）
 \* freshInBrk[c]: c が消す役の中（.sync.break の mkdir に成功してから rmdir "$brk" まで）にいる間に、.sync.lock の mtime が
 \* 新しくなったか。BreakWithin1Min のとき、これが TRUE の cam が消す役の中で生きていれば、ロックは1分より古くならない
 \* （古くなるには、消す役の中で1分を超えて止まる必要がある）
@@ -58,7 +64,7 @@ Holding(c) == got[c] = 1 /\ pc[c] \in HoldPcs
 InWork(c) == got[c] = 1 /\ pc[c] = "work"
 
 \* 消す役の中の行。.sync.break を mkdir できた cam が rmdir "$brk" を終えるまで
-BrkPcs == {"rchk", "rchkfind", "rmpid", "rmlock", "brkrel"}
+BrkPcs == {"rchk", "rchkkill", "rchkre", "rchkfind", "rmpid", "rmlock", "brkrel"}
 
 Init ==
     /\ IF LeftoverInit
@@ -73,25 +79,40 @@ Init ==
     /\ got = [c \in Cams |-> 0]
     /\ tries = [c \in Cams |-> 0]
     /\ freshInBrk = [c \in Cams |-> FALSE]
+    /\ seen = [c \in Cams |-> None]
 
 Go(c, to) == pc' = [pc EXCEPT ![c] = to]
 KeepLock == UNCHANGED <<lockDir, lockPid, lockOld>>
 KeepBrk == UNCHANGED <<brk, brkOld>>
 
-\* sync_lock_stale の前半。pid があれば生死だけで決め、無ければ find へ
-StaleRead(c, from, ifStale, ifFresh, ifFind) ==
+\* sync_lock_stale の前半: -d と pid の読み取り。pid があれば seen に覚えて kill -0 へ、無ければ find へ
+StaleRead(c, from, ifFresh, ifFind, toKill) ==
     /\ pc[c] = from
-    /\ Go(c, IF lockDir = None THEN ifFresh
-             ELSE IF lockPid # None THEN (IF Alive(lockPid) THEN ifFresh ELSE ifStale)
-             ELSE ifFind)
+    /\ IF lockDir = None THEN Go(c, ifFresh) /\ UNCHANGED seen
+       ELSE IF lockPid # None THEN Go(c, toKill) /\ seen' = [seen EXCEPT ![c] = lockPid]
+       ELSE Go(c, ifFind) /\ UNCHANGED seen
     /\ KeepLock /\ KeepBrk /\ UNCHANGED <<got, tries>>
+
+\* kill -0 "$pid"。読んだ pid の生死だけを見る（読んでから今までにロックが替わっていても気づかない）
+StaleKill(c, from, ifStale, ifFresh, toReread) ==
+    /\ pc[c] = from
+    /\ Go(c, IF Alive(seen[c]) THEN ifFresh ELSE IF PidReread THEN toReread ELSE ifStale)
+    /\ KeepLock /\ KeepBrk /\ UNCHANGED <<got, tries, seen>>
+
+\* PidReread: kill -0 が通らなかったとき、pid を読み直し、同じ pid のままなら古いとみなす
+StaleReread(c, from, ifStale, ifFresh) ==
+    /\ pc[c] = from
+    /\ Go(c, IF lockDir # None /\ lockPid = seen[c] THEN ifStale ELSE ifFresh)
+    /\ KeepLock /\ KeepBrk /\ UNCHANGED <<got, tries, seen>>
 
 StaleFind(c, from, ifStale, ifFresh) ==
     /\ pc[c] = from
     /\ Go(c, IF lockDir # None /\ lockOld THEN ifStale ELSE ifFresh)
-    /\ KeepLock /\ KeepBrk /\ UNCHANGED <<got, tries>>
+    /\ KeepLock /\ KeepBrk /\ UNCHANGED <<got, tries, seen>>
 
-Chk(c) == StaleRead(c, "chk", "brk", "try", "chkfind")
+Chk(c) == StaleRead(c, "chk", "try", "chkfind", "chkkill")
+ChkKill(c) == StaleKill(c, "chkkill", "brk", "try", "chkre")
+ChkRe(c) == StaleReread(c, "chkre", "brk", "try")
 ChkFind(c) == StaleFind(c, "chkfind", "brk", "try")
 
 Brk(c) ==
@@ -113,7 +134,9 @@ BrkRm(c) ==
     /\ Go(c, "try")
     /\ KeepLock /\ UNCHANGED <<got, tries>>
 
-RChk(c) == StaleRead(c, "rchk", "rmpid", "brkrel", "rchkfind")
+RChk(c) == StaleRead(c, "rchk", "brkrel", "rchkfind", "rchkkill")
+RChkKill(c) == StaleKill(c, "rchkkill", "rmpid", "brkrel", "rchkre")
+RChkRe(c) == StaleReread(c, "rchkre", "rmpid", "brkrel")
 RChkFind(c) == StaleFind(c, "rchkfind", "rmpid", "brkrel")
 
 \* rm -f "$path/pid"。消すファイルがあればディレクトリの mtime が新しくなる
@@ -207,10 +230,15 @@ AgeBrk ==
     /\ brkOld' = TRUE
     /\ UNCHANGED <<lockDir, lockPid, lockOld, brk, pc, got, tries>>
 
-Step(c) ==
-    \/ Chk(c) \/ ChkFind(c) \/ Brk(c) \/ BrkFind(c) \/ BrkRm(c) \/ RChk(c) \/ RChkFind(c)
-    \/ RmPid(c) \/ RmLock(c) \/ BrkRel(c) \/ Try(c) \/ WPid(c) \/ Work(c) \/ Rel(c)
-    \/ RelRm(c) \/ RelRmdir(c) \/ RelMv(c)
+\* pid を読む歩み（seen を書く）
+ReadStep(c) == Chk(c) \/ RChk(c)
+\* それ以外の歩み（seen は変えない）
+OtherStep(c) ==
+    /\ \/ ChkKill(c) \/ ChkRe(c) \/ RChkKill(c) \/ RChkRe(c) \/ ChkFind(c) \/ Brk(c) \/ BrkFind(c) \/ BrkRm(c) \/ RChkFind(c)
+       \/ RmPid(c) \/ RmLock(c) \/ BrkRel(c) \/ Try(c) \/ WPid(c) \/ Work(c) \/ Rel(c)
+       \/ RelRm(c) \/ RelRmdir(c) \/ RelMv(c)
+    /\ UNCHANGED seen
+Step(c) == ReadStep(c) \/ OtherStep(c)
 
 \* ロックのディレクトリができた・消えた、pid を書いた・消したら、mtime が新しくなる（消えたときは、次にできるものが新しい）
 LockTouched == lockDir' # lockDir \/ lockPid' # lockPid
@@ -220,14 +248,14 @@ FreshUpdate ==
         /\ pc[c] \in BrkPcs                 \* 消す役に入った歩みでは FALSE から始める
         /\ (freshInBrk[c] \/ LockTouched)]
 
-Next == (AgeLock \/ AgeBrk \/ \E c \in Cams : Step(c) \/ Crash(c)) /\ FreshUpdate
+Next == (((AgeLock \/ AgeBrk \/ \E c \in Cams : Crash(c)) /\ UNCHANGED seen) \/ \E c \in Cams : Step(c)) /\ FreshUpdate
 
 Spec == Init /\ [][Next]_vars
 
 \* S11 を調べるときの公平性: 止まっていない cam は、いずれ次の行へ進む（時間の経過と停止には公平性を付けない）
 FairSpec == Spec /\ \A c \in Cams : WF_vars(Step(c) /\ FreshUpdate)
 
-Pcs == {"chk", "chkfind", "brk", "brkfind", "brkrm", "rchk", "rchkfind", "rmpid", "rmlock", "brkrel",
+Pcs == {"chk", "chkkill", "chkre", "rchkkill", "rchkre", "chkfind", "brk", "brkfind", "brkrm", "rchk", "rchkfind", "rmpid", "rmlock", "brkrel",
         "try", "wpid", "work", "rel", "relrm", "relrmdir", "relmv"} \cup Terminal
 Owners == Cams \cup {None, Leftover}
 
@@ -238,6 +266,7 @@ TypeOK ==
     /\ got \in [Cams -> {0, 1}]
     /\ tries \in [Cams -> 0..MaxTries]
     /\ freshInBrk \in [Cams -> BOOLEAN]
+    /\ seen \in [Cams -> Cams \cup {None, Dead}]
 
 \* S10: 同時に2つの cam がロックを持たない
 Mutex == Cardinality({c \in Cams : Holding(c)}) <= 1
