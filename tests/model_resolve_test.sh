@@ -144,5 +144,44 @@ check "--json にモデルと出所と Fable の週枠を見るかを出す" \
     "$(usage --json | jq -c '[.accounts[] | [.name, .model, .model_source, .watches_fable]]')" \
     '[["ceo","claude-opus-5-5","/model の保存",false],["cto",null,"/model の保存の控えが無い",true]]'
 
+# 8. settings の model・env.ANTHROPIC_MODEL・agent のどれかが空でも、列がずれない（issue #62）。
+# 前は3つを IFS=$'\t' で読んでいたので、空の列が詰まり、agent の有無の「1」をモデルとして読んでいた
+ceo_model() { usage --json | jq -c '.accounts[] | select(.name == "ceo") | [.model, .model_source, .watches_fable]'; }
+setup ceo cto
+printf '{"agent":"x"}\n' >"$HOME/.cam/profiles/ceo/settings.json"
+check "agent だけの settings.json ではモデルを決めない" "$(ceo_model)" '[null,"settings.json に agent がある",true]'
+printf '{"env":{"ANTHROPIC_MODEL":"opus"},"agent":"y"}\n' >"$HOME/.cam/profiles/ceo/settings.json"
+check "env.ANTHROPIC_MODEL と agent の settings.json は env のモデル" "$(ceo_model)" '["opus","settings.json の env",false]'
+printf '{"env":{"ANTHROPIC_MODEL":"opus"}}\n' >"$HOME/.cam/profiles/ceo/settings.json"
+mkdir -p "$tmp/work/.claude"
+printf '{"model":"fable"}\n' >"$tmp/work/.claude/settings.json"
+check "env.ANTHROPIC_MODEL はほかのファイルの model より先" "$(ceo_model)" '["opus","settings.json の env",false]'
+rm -rf "$tmp/work/.claude"
+
+# 9. 別名の環境変数が自分を指しても終わる（issue #59）。前は watches_fable が自分を呼び続けて終わらなかった。
+# 終わらなかったときに試験ごと止まらないよう、10秒で打ち切る（プロセスグループごと kill -9。終了コード 142）
+in10() { perl -e 'my $c = fork; if (!$c) { setpgrp(0, 0); exec @ARGV } $SIG{ALRM} = sub { kill 9, -$c; exit 142 }; alarm 10; waitpid($c, 0); exit($? >> 8)' "$@"; }
+setup ceo cto
+user_model ceo opus; user_model cto opus
+printf '%s\n' "${ROWS[@]}" >"$tmp/rows"
+alias_watch() {  # alias_watch <環境変数=値...>。ceo の watches_fable と終了コードを出す
+    local out rc
+    out=$(export "$@" CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$T2332; in10 "$CAM" usage --json 2>/dev/null)
+    rc=$?
+    echo "$(jq -c '.accounts[] | select(.name == "ceo") | .watches_fable' <<<"$out" 2>/dev/null) rc=$rc"
+}
+check "ANTHROPIC_DEFAULT_OPUS_MODEL=opus でも終わり、決まらないので Fable の週枠を見る" \
+    "$(alias_watch ANTHROPIC_DEFAULT_OPUS_MODEL=opus)" "true rc=0"
+check "ANTHROPIC_DEFAULT_OPUS_MODEL='Opus[1m]' でも終わる" \
+    "$(alias_watch 'ANTHROPIC_DEFAULT_OPUS_MODEL=Opus[1m]')" "true rc=0"
+check "opus と sonnet が互いを指しても終わる" \
+    "$(alias_watch ANTHROPIC_DEFAULT_OPUS_MODEL=sonnet ANTHROPIC_DEFAULT_SONNET_MODEL=opus)" "true rc=0"
+check "循環しない読み替えは前と同じ（opus → sonnet、sonnet は未設定なので見ない）" \
+    "$(alias_watch ANTHROPIC_DEFAULT_OPUS_MODEL=sonnet)" "false rc=0"
+check "循環しない読み替えは前と同じ（opus → sonnet → fable なので見る）" \
+    "$(alias_watch ANTHROPIC_DEFAULT_OPUS_MODEL=sonnet ANTHROPIC_DEFAULT_SONNET_MODEL=claude-fable-5-2)" "true rc=0"
+got=$(ANTHROPIC_DEFAULT_OPUS_MODEL=opus CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$T2332 in10 "$CAM" auto 2>"$tmp/err"; echo "exit=$?")
+check "cam auto も ANTHROPIC_DEFAULT_OPUS_MODEL=opus で終わり、Fable の週枠を見て cto を選ぶ" "${got//$'\n'/ }" "cto exit=0"
+
 [[ ! -e "$tmp/claude_calls" ]] || { echo "FAIL claude を走らせた"; fail=1; }
 exit $fail

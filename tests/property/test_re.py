@@ -97,7 +97,7 @@ def trailing_newline_cli(e) -> bool:
 
 # entrypoint は Claude Code が書く値（cli、sdk-cli など）に加えて、任意の文字と「無い」も試す。
 # 「cli の後ろに改行だけが付いた値」は外し、下の test_record_rejects_trailing_newline_entrypoint で別に見る。
-# 今の cam は jq の出力を $(...) で受け、末尾の改行が落ちて cli と同じに扱う（#53）。ここに残すとランダムに赤くなる
+# f8bc431（#53）より前の cam は jq の出力を $(...) で受け、末尾の改行が落ちて cli と同じに扱った
 entrypoints = st.one_of(st.none(), st.sampled_from(["sdk-cli", "sdk-ts", "sdk-py", "mcp", "", "CLI", "cli "]),
                         st.text(max_size=12)).filter(lambda e: e != "cli" and not trailing_newline_cli(e))
 launch_args = st.sampled_from(["claude -p say ok", "claude", "claude --resume"])
@@ -125,8 +125,7 @@ def test_record_only_cli_entrypoint(entrypoint, args):
     check_not_recorded(entrypoint, args)
 
 
-# P26 の性質のうち、今の cam で成り立たない値（#53）。cli に改行を1〜3個付けた entrypoint も記録しない
-@pytest.mark.xfail(strict=True, reason="$(...) が末尾の改行を落とす。#53")
+# P26 の性質のうち、f8bc431（#53）より前の cam で成り立たなかった値。cli に改行を1〜3個付けた entrypoint も記録しない
 @given(st.integers(1, 3).map(lambda n: "cli" + "\n" * n), launch_args)
 @example("cli\n", "claude")
 @example("cli\n\n", "claude -p say ok")

@@ -790,6 +790,8 @@ cmd_remove() {
     local name="${1:-}"
     [[ -n "$name" ]] || die "使い方: cam remove <名前>"
     valid_name "$name"
+    # ~/.cam/bin/cam は cam 本体へのリンクで、起動用コマンドの cam trust・cam sync と cam auto が使う（issue #58）
+    [[ "$name" == cam ]] && die "cam は消せません（cam 本体です）"
     [[ -e "$BIN/$name" ]] || die "$name はありません"
     rm -f "$BIN/$name"
     if [[ -d "$PROFILES/$name" ]]; then
@@ -1269,9 +1271,12 @@ US=$'\037'
 JSON_FACTS="" JSON_FACTS_LOADED=0 SETTINGS_FACTS="" SETTINGS_FACTS_LOADED=0 FACT=""
 # 前の読み方（1つずつ）と同じ式。json_fact と account_of の読み直しにも使う
 JQ_OMD='.orgModelDefaultCache // null | if . == null then "" else "1" end'
+# settings の「model、env.ANTHROPIC_MODEL、agent の有無」を1行に出す。読む側は split_tab3（IFS=$'\t'）で分けるので、
+# 空の列があると続くタブが1つにまとめられて列がずれる（issue #62。agent だけの settings でモデルが「1」になっていた）。
+# どの列も頭に x を付けて空にしない。読む側（model_of_account_v）で x を1つ落とす
 JQ_SETTINGS='if type == "object" then
     [(.model | strings) // "", (.env | objects | .ANTHROPIC_MODEL | strings) // "", (if has("agent") then "1" else "" end)]
-    else ["", "", ""] end | @tsv'
+    else ["", "", ""] end | map("x" + .) | @tsv'
 
 # コマンドの名前（collect_usage の行の1列目）ごとの設定ディレクトリと .claude.json を、ROW_DIRS と ROW_JSONS に並べる
 row_paths() {
@@ -1421,7 +1426,7 @@ model_of_account_v() {
             esac
             settings_fact "$f"
             split_tab3 "$FACT"
-            m=$T1 a=$T2 st=$T3
+            m=${T1#x} a=${T2#x} st=${T3#x}
             if [[ -n "${a:-}" && -z "$e" ]]; then e="$a"; src="$label の env"; fi
             [[ -n "${st:-}" ]] && ag="$label"
             if [[ -n "${m:-}" && -z "$model" ]]; then model="$m"; label_model="$label"; fi
@@ -1457,9 +1462,11 @@ watches_fable() {
 }
 
 # watches_fable と同じ値を WATCH に入れる（サブシェルを作らずに呼ぶため）
+# $2 は読み替えでたどった環境変数の名前（空白区切り）。別名が自分か、ほかの別名を経て自分を指すと（ANTHROPIC_DEFAULT_OPUS_MODEL=opus など）
+# 呼び直しが終わらなかったので、同じ環境変数に2回来たらモデルが決まらないとみなし、Fable の週枠を見る（issue #59）
 WATCH=""
 watches_fable_v() {
-    local m="$1" v="" r
+    local m="$1" seen="${2:-}" v="" r
     if shopt -q nocasematch; then r=1; else r=0; fi
     shopt -s nocasematch
     [[ "$m" == *"[1m]" ]] && m=${m%????}
@@ -1474,7 +1481,8 @@ watches_fable_v() {
     [[ $r == 1 ]] || shopt -u nocasematch
     # 別名は ANTHROPIC_DEFAULT_<OPUS など>_MODEL で別のモデルに向けられる
     if [[ -n "$v" ]]; then
-        if [[ -n "${!v:-}" ]]; then watches_fable_v "${!v}"; else WATCH=0; fi
+        if [[ " $seen " == *" $v "* ]]; then WATCH=1
+        elif [[ -n "${!v:-}" ]]; then watches_fable_v "${!v}" "$seen $v"; else WATCH=0; fi
     else
         WATCH=$m
     fi
@@ -1743,12 +1751,12 @@ auto_refresh() {
     while read -r name; do
         [[ -n "$name" ]] || continue
         printf 'cam: %s のトークンが期限切れなので更新します（cam refresh %s、1つ数秒）… ' "$name" "$name" >&2
-        # 対象の名前は標準入力から読んでいるので、中で走るもの（security、ps、claude）には渡さない
+        # 対象の名前は標準入力から読んでいるので、中で走るもの（security、ps、claude）には渡さない（token_valid も security を呼ぶ。issue #52）
         line=$(refresh_one "$name" </dev/null) || true
         line=${line#"$name"}
         line=${line#"${line%%[! ]*}"}
         echo "${line:-結果が分からない}" >&2
-        token_valid "$name" && fresh+="$name "
+        token_valid "$name" </dev/null && fresh+="$name "
     done <<<"$2"
     while read -r line; do
         [[ -n "$line" ]] || continue
@@ -1815,11 +1823,11 @@ proc_field() {
 }
 
 # claude の引数（ps の表示）から、権限の指定だけを JSON の配列で出す。
-# ps の表示は引数を空白でつないだ文字で、引用は残らない。プロンプトの中に同じ文字があっても権限として拾わないよう、
-# 引数の頭から、オプションとその値が並んでいる間だけ読む。オプションでない語が出たら、そこで読むのをやめる。
-# 次の語を値として飛ばすのは、値が1語だと分かっているオプションだけ。文を取るオプション（--append-system-prompt、
-# --name など）の値は、オプションでない語として扱い、そこで読むのをやめる。
-# 拾い損ねたときは権限を付けずに再開するだけで、前より強い権限にはならない。
+# ps の表示は引数を空白でつないだ文字で、引数の区切りが残らない。--debug-file "/tmp/x --dangerously-skip-permissions" と
+# --debug-file /tmp/x --dangerously-skip-permissions は同じ表示になり、値の中の語とオプションを区別できない（issue #57）。
+# そこで、claude の直後に権限の指定が続いている間だけ読み、ほかの語が出たらそこで読むのをやめる。
+# --permission-mode の値に空白を入れると claude が不正な値として起動を断るので、2語の形も読んでよい。
+# 権限の指定がほかのオプションの後ろにある起動は、権限を付けずに再開する（前より強い権限にはならない）。
 perm_of_args() {
     local -a w=() out=()
     local i t
@@ -1835,22 +1843,22 @@ perm_of_args() {
                 esac ;;
             --permission-mode=acceptEdits|--permission-mode=auto|--permission-mode=bypassPermissions|--permission-mode=default|--permission-mode=dontAsk|--permission-mode=plan)
                 out+=("$t") ;;
-            --model|--settings|--resume|-r|--session-id|--effort|--fallback-model|--add-dir|--mcp-config|--plugin-dir|--debug-file|--agent|--setting-sources)
-                [[ -z "${w[i+1]:-}" || "${w[i+1]}" == -* ]] || i=$((i + 1)) ;;
-            -*) ;;
             *) break ;;
         esac
     done
     if [[ ${#out[@]} -eq 0 ]]; then echo '[]'; else printf '%s\n' "${out[@]}" | jq -R . | jq -sc .; fi
 }
 
-# ~/.claude/sessions/<claude の pid>.json の「kind entrypoint」を出す。読めなければ何も出さない。
+# ~/.claude/sessions/<claude の pid>.json の kind が interactive で entrypoint が cli なら 1、違えば 0 を出す。読めなければ何も出さない。
+# 比べるのは jq の中。前は「kind entrypoint」の文字を $(...) で受けて比べていたので、末尾の改行が落ち、
+# entrypoint が "cli\n" のセッションも cli とみなしていた（issue #53）。
 # 起動時の SessionStart は、Claude Code がこのファイルを書く前に走る（2.1.334 では、hook が始まった時点でファイルは無く、
 # 0.04〜0.11 秒後に現れた）。読めるまで 0.1 秒おきに RE_WAIT 回まで待つ。/clear と /resume のときは既にあるので待たない。
 re_session_kind() {
     local f="$MASTER/sessions/$1.json" i=0 v
     while :; do
-        v=$(jq -r 'select(type == "object" and (.kind | type) == "string") | "\(.kind) \(.entrypoint // "")"' "$f" 2>/dev/null) || v=""
+        v=$(jq -r 'select(type == "object" and (.kind | type) == "string")
+            | if .kind == "interactive" and .entrypoint == "cli" then "1" else "0" end' "$f" 2>/dev/null) || v=""
         [[ -n "$v" || $i -ge $RE_WAIT ]] && break
         i=$((i + 1))
         sleep 0.1
@@ -1883,7 +1891,7 @@ re_record() {
     [[ "$stty" == "$tty" ]] || return 0
     start=$(proc_field "$shell" lstart)
     [[ -n "$start" ]] || return 0
-    [[ "$(re_session_kind "$pid")" == "interactive cli" ]] || return 0
+    [[ "$(re_session_kind "$pid")" == 1 ]] || return 0
     perm=$(perm_of_args "$(proc_field "$pid" args)")
     line=$(jq -cn --arg id "$id" --arg cwd "$cwd" --arg tr "$tr" --arg start "$start" \
         --argjson at "$(date +%s)" --argjson shell "$shell" --argjson claude "$pid" --argjson perm "$perm" \

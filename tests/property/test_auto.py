@@ -132,7 +132,8 @@ def test_unknown_never_launches_limited(case):
 # $SB/keychain.json を引く経路を通す。
 # 本物の security が標準入力を読むかは、項目が無いときの経路で1回見ただけで、読まなかった。項目があるときの -w は
 # 確かめていない。f8ab846 は、本物で起きた取りこぼしではなく予防の直しだった可能性が高い（#52）。
-# 今の cam も、ループの中の token_valid（oauth_of から security を呼ぶ）に標準入力を渡すので、この形では落ちる（#52）。
+# f8ab846 の後も、ループの中の token_valid（oauth_of から security を呼ぶ）が標準入力を継いでいて、この形では落ちた。
+# b804beb（#52）で token_valid にも </dev/null を渡し、通るようになった。
 EATS_STDIN = "[[ -t 0 ]] || cat >/dev/null\n"
 
 # 偽の claude が source する。更新されたコマンドの Keychain の項目の expiresAt を8時間後にする。
@@ -166,7 +167,6 @@ def refresh_case(draw):
     return sorted(expired), others, default, readers
 
 
-@pytest.mark.xfail(strict=True, reason="token_valid が標準入力を渡す穴。#52")
 @given(refresh_case())
 @example((["aa", "bb"], [], None, ["security"]))  # 期限切れが2つ。直す前は aa だけ更新し、bb を飛ばした
 def test_auto_refresh_tries_every_target(case):
