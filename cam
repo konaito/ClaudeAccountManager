@@ -205,6 +205,7 @@ sync_profile() {
 
 # ---- 同期のロック（issue #55） ----
 # ロックは ~/.cam/.sync.lock のフォルダで、取れたかは mkdir の結果だけで決める。取った cam は中の pid に自分の pid を書く。
+# 手放すときは、pid を入れたまま名前を変えてから消す（sync_lock_release、issue #77）。
 # 止まった cam が残したロックは次のどちらかで、消してよい。
 #   - pid がある: その pid のプロセスが無い（kill -0 が通らない）。生きていれば、何分たっていても消さない
 #   - pid が無い: 1分より古い（前の版の cam のロック、mkdir の直後に止まった cam）。pid が無くても新しいものは、
@@ -241,13 +242,17 @@ sync_lock_clear_stale() {
     return 0
 }
 
-# 自分のロックだけを手放す。中の pid が自分でなければ触らない。rmdir の失敗では止まらない
+# 自分のロックだけを手放す。中の pid が自分でなければ触らない。失敗では止まらない
+# pid を入れたまま名前を変えてから消す（issue #77）。前の版は pid を消してから rmdir していたので、その間のロックは
+# pid の無いロックに見え、そこで1分を超えて止まると、ほかの cam が古いロックとして消して取り直せた。その後の rmdir が
+# 取り直したばかりの空のロックを消すと、取り直した cam はロックを持っているつもりのまま、ロックが無くなる。
+# 名前を変えるまでは中に自分の pid があり、生きている pid のロックは誰も消さない。変えた先の名前は自分の pid を含み、ほかの cam は触らない
 sync_lock_release() {
-    local lock="$1" pid=""
+    local lock="$1" pid="" rel="$1.rel.$$"
     [[ -f "$lock/pid" ]] && { pid=$(<"$lock/pid") || pid=""; } 2>/dev/null
     [[ "$pid" == "$$" ]] || return 0
-    rm -f "$lock/pid"
-    rmdir "$lock" 2>/dev/null || true
+    mv "$lock" "$rel" 2>/dev/null || return 0
+    rm -rf "$rel" 2>/dev/null || true
     return 0
 }
 
