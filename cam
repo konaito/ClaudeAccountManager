@@ -790,6 +790,8 @@ cmd_remove() {
     local name="${1:-}"
     [[ -n "$name" ]] || die "使い方: cam remove <名前>"
     valid_name "$name"
+    # ~/.cam/bin/cam は cam 本体へのリンクで、起動用コマンドの cam trust・cam sync と cam auto が使う（issue #58）
+    [[ "$name" == cam ]] && die "cam は消せません（cam 本体です）"
     [[ -e "$BIN/$name" ]] || die "$name はありません"
     rm -f "$BIN/$name"
     if [[ -d "$PROFILES/$name" ]]; then
