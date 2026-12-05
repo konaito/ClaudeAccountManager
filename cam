@@ -1085,12 +1085,14 @@ print_usage_rows() {
 # $5 と $6 に、それぞれの名前を改行区切りで渡す。
 # model は cam auto が起動するときのモデルで、決まらなければ null。model_source はその出所か決まらないわけ。
 # watches_fable は、cam auto がそのコマンドの Fable の週枠を見るか（issue #43）。$7 に models_of_rows の行を渡す。
-# コマンドごとの値は US 区切りの1行にして、1回の jq でまとめて組み立てる（issue #47。前はコマンドごとに jq を起動していた）。
-# $8 に -c を渡すと1行で出す。値に改行や US を含むコマンドがあれば、jq が失敗する。
+# コマンドごとの値15個を jq の --args に並べて渡し、1回の jq でまとめて組み立てる（issue #47。前はコマンドごとに jq を起動していた）。
+# 値は前の版の --arg と同じく、改行や区切りの文字を含んでもそのまま渡る（.claude.json に値が2つあるとメールが2行になる）。
+# - で始まる値を jq がオプションと読まないよう、どの値にも頭に x を付けて渡し、jq の中で落とす。
+# $8 に -c を渡すと1行で出す。
 usage_json() {
     local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}" models="${7:-}"
     local name st five seven r5 r7 at why fable rf model msrc watch line
-    local -a fmt=()
+    local -a fmt=() vals=()
     [[ "${8:-}" == -c ]] && fmt=(-c)
     load_json_facts "$rows"
     while read -r name st five seven r5 r7 at why fable rf; do
@@ -1103,12 +1105,15 @@ usage_json() {
             model=$T1 msrc=$T2 watch=$T3
         fi
         if [[ -d "$PROFILES/$name" ]]; then json_fact "$PROFILES/$name/.claude.json"; else json_fact "$MASTER_JSON"; fi
-        printf '%s\n' "$name$US$FACT_EMAIL$US$st$US$(reason_of "$st" "$name" "$why")$US$why$US$five$US$seven$US$r5$US$r7$US$at$US$fable$US$rf$US${model:-}$US${msrc:-}$US${watch:-1}"
-    done <<<"$rows" | jq -n -R ${fmt[@]+"${fmt[@]}"} --arg us "$US" --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
+        vals+=("x$name" "x$FACT_EMAIL" "x$st" "x$(reason_of "$st" "$name" "$why")" "x$why" "x$five" "x$seven" "x$r5" "x$r7"
+            "x$at" "x$fable" "x$rf" "x${model:-}" "x${msrc:-}" "x${watch:-1}")
+    done <<<"$rows"
+    jq -n ${fmt[@]+"${fmt[@]}"} --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
         --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "$(date +%s)" \
         'def num: if . == "" or . == "-" then null else tonumber end;
          def at: if . == "" or . == "0" then null else tonumber end;
-         [inputs | split($us) | if length != 15 then error("cam: usage_json の行の形が違う") else . end
+         $ARGS.positional | map(.[1:]) | if length % 15 != 0 then error("cam: usage_json の値の数が違う") else . end
+         | [range(0; length; 15) as $i | .[$i:$i + 15]
           | . as [$name, $email, $st, $reason, $why, $five, $seven, $r5, $r7, $at, $fable, $rf, $model, $msrc, $watch]
           | {name: $name, email: $email, status: $st,
              reason: (if $st == "ok" or ($st == "cached" and $why != "expired") then null else $reason end),
@@ -1124,7 +1129,7 @@ usage_json() {
           next_available: (if $mode == "none" and $best != "-" and $best != ""
                            then {name: $best, at: ($next_at | tonumber)} else null end),
           refresh_targets: ($targets | names), refreshing: ($refreshing | names),
-          fetched_at: $now, accounts: .}'
+          fetched_at: $now, accounts: .}' --args ${vals[@]+"${vals[@]}"}
 }
 
 # 戻る時刻の一言。choose_of の none の行から作る
