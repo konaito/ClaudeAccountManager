@@ -110,8 +110,8 @@
 | L1 | cam remove は cam 本体を消さない | cmd_remove。cmd_add 725行と cmd_refresh 1574行は cam を断る | 安全 | 再現 | 論証と再現。cmd_remove は消す前に cam という名前を断り、valid_name は英小文字で始まる名前だけを通すので、CAM や Cam でも消えない。formal/repro/L1-remove-cam.sh は通る。直す前は反例（#58、PR #74 で直した） |
 | L2 | cam remove はプロファイルの外を消さない（名前の正規表現が / と .. を通さない） | valid_name 96行、cmd_remove 787行 | 安全 | z3 | 証明（z3） |
 | L3 | upgrade_launchers は cam が作った起動用コマンドだけを書き換える | upgrade_launchers 686〜690行 | 安全 | 有界検査 | 有界検査（21回、97件）。「cam が作った」を「2行目が cam の形」と読んだ場合で、この読み方は本人確認済み（#73。手で足した行が消えることも含む。README に書いた） |
-| L4 | cam auto と cam usage は、どの環境変数の組でも終わる | watches_fable 1286〜1298行 | 停止 | 再現 | 論証と再現。watches_fable_v は、たどった別名の環境変数を覚え、同じものに2回来たら止まる。別名は3つなので、呼び直しは3回までで終わる。formal/repro/L4-alias-cycle.sh は通る。直す前は反例（#59、PR #74 で直した） |
-| L5 | Fable の名前を含むモデルでは、Fable の週枠を必ず見る | watches_fable、issue #43 | 安全 | 有界検査 | 有界検査（45通り） |
+| L4 | cam auto と cam usage は、どの環境変数の組でも終わる | watches_fable_v | 停止 | 再現 | 論証と再現。watches_fable_v は、たどった別名の環境変数を覚え、同じものに2回来たら止まる。別名は3つなので、呼び直しは3回までで終わる。formal/repro/L4-alias-cycle.sh は通る。直す前は反例（#59、PR #74 で直した） |
+| L5 | Fable の名前を含むモデルでは、Fable の週枠を必ず見る | watches_fable_v、issue #43 | 安全 | 有界検査 | 有界検査（45通り） |
 
 ### E. cam re（perm_of_args 1630行、re_record 1677行、cmd_re 1804行）
 

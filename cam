@@ -775,13 +775,7 @@ trust_write() {
     return 0
 }
 
-# 起動用コマンドの中身を出す。1行目のあとの説明の行で、cam が作ったものとその種類を見分ける
-launcher_text() {
-    launcher_text_v "$@"
-    printf '%s' "$LAUNCHER_TEXT"
-}
-
-# launcher_text が出す中身（最後の改行つき）を LAUNCHER_TEXT に入れる。
+# 起動用コマンドの中身（最後の改行つき）を LAUNCHER_TEXT に入れる。1行目のあとの説明の行で、cam が作ったものとその種類を見分ける。
 # 起動のたびに upgrade_launchers が全部の起動用コマンドと比べるので、サブシェルを作らずに呼べるようにする（issue #47）
 LAUNCHER_TEXT=""
 launcher_text_v() {
@@ -804,7 +798,8 @@ launcher_text_v() {
 write_launcher() {
     local name="$1" mode="$2" out="$BIN/$1" tmp
     tmp=$(mktemp "$BIN/.$name.cam.XXXXXX")
-    launcher_text "$name" "$mode" >"$tmp"
+    launcher_text_v "$name" "$mode"
+    printf '%s' "$LAUNCHER_TEXT" >"$tmp"
     chmod 755 "$tmp"
     mv "$tmp" "$out"
 }
@@ -1527,13 +1522,8 @@ settings_fact() {
     FACT=$(jq -r "$JQ_SETTINGS" "$1" 2>/dev/null || true)
 }
 
-# model_of_account <設定ディレクトリ> <.claude.json> <model_of_args の1行>。「モデル<TAB>出所」を出す。決まらなければモデルは -
-model_of_account() {
-    model_of_account_v "$@"
-    printf '%s' "$MODEL_LINE"
-}
-
-# model_of_account と同じことをして、出す1行（改行つき）を MODEL_LINE に入れる。サブシェルを作らずに呼ぶため（issue #47）
+# model_of_account_v <設定ディレクトリ> <.claude.json> <model_of_args の1行>。「モデル<TAB>出所」の1行（改行つき）を
+# MODEL_LINE に入れる。決まらなければモデルは -。サブシェルを作らずに呼ぶため、出さずに変数に入れる（issue #47）
 MODEL_LINE=""
 model_of_account_v() {
     local dir="$1" json="$2" kind model src f label label_model="" m a e ag omd org acct scope cat st
@@ -1589,14 +1579,8 @@ model_of_account_v() {
     printf -v MODEL_LINE 'default\tClaude Code の既定\n'
 }
 
-# watches_fable <モデル>。Fable の週枠を見るなら 1、見ないなら 0 を出す。決まらない（-）と、知らない名前は 1
-# 大文字と小文字は区別しない。tr を起動しないよう、nocasematch で比べる（issue #47）
-watches_fable() {
-    watches_fable_v "$1"
-    echo "$WATCH"
-}
-
-# watches_fable と同じ値を WATCH に入れる（サブシェルを作らずに呼ぶため）
+# watches_fable_v <モデル>。Fable の週枠を見るなら 1、見ないなら 0 を WATCH に入れる。決まらない（-）と、知らない名前は 1
+# 大文字と小文字は区別しない。tr を起動しないよう、nocasematch で比べる（issue #47）。サブシェルを作らずに呼ぶため、出さずに変数に入れる
 # $2 は読み替えでたどった環境変数の名前（空白区切り）。別名が自分か、ほかの別名を経て自分を指すと（ANTHROPIC_DEFAULT_OPUS_MODEL=opus など）
 # 呼び直しが終わらなかったので、同じ環境変数に2回来たらモデルが決まらないとみなし、Fable の週枠を見る（issue #59）
 WATCH=""
@@ -1972,11 +1956,10 @@ perm_of_args() {
         case "$t" in
             --dangerously-skip-permissions|--allow-dangerously-skip-permissions) out+=("$t") ;;
             --permission-mode)
-                case "${w[i+1]:-}" in
-                    acceptEdits|auto|bypassPermissions|default|dontAsk|plan) out+=("$t" "${w[i+1]}"); i=$((i + 1)) ;;
-                    *) break ;;
-                esac ;;
-            --permission-mode=acceptEdits|--permission-mode=auto|--permission-mode=bypassPermissions|--permission-mode=default|--permission-mode=dontAsk|--permission-mode=plan)
+                [[ "${w[i+1]:-}" =~ ^($RE_MODES)$ ]] || break
+                out+=("$t" "${w[i+1]}"); i=$((i + 1)) ;;
+            --permission-mode=*)
+                [[ "${t#--permission-mode=}" =~ ^($RE_MODES)$ ]] || break
                 out+=("$t") ;;
             *) break ;;
         esac

@@ -13,7 +13,7 @@ export HOME="$tmp"
 B="$HOME/.cam/bin"; P="$HOME/.cam/profiles"
 mkdir -p "$B" "$P/p3" "$HOME/.claude"; ln -s "$CAM" "$B/cam"
 [[ "$B/cam" -ef "$CAM" ]] || { echo "中断: 偽 HOME の cam が試す cam を指していない"; exit 2; }
-# 今の形の起動用コマンド（cam の launcher_text と同じ文面）
+# 今の形の起動用コマンド（cam の launcher_text_v と同じ文面）
 current() {
     printf '%s\n' '#!/bin/bash' \
         "# cam: p3 は ~/.cam/profiles/p3 で起動する" \

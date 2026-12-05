@@ -7,8 +7,8 @@ ROOT=$(cd "$SYNC_DIR/../.." && pwd)
 CAM="${CAM49_CAM:-$ROOT/cam}"
 # 検査の対象の cam の sha256。並行する子が worktree の cam を書き換えたら、検査の対象が変わるので中断する
 # 00d59a1 の cam は a2ff1e98…5df0。main（ad51836、#47 と #63）を取り込んだ後の cam は 642d8dec…e6b4。PR #74 の後は 4b3530fc…64ca。
-# 今の値は、PR #74 の後の main に #72（#54 #55 #56 #60）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=5e32292f11634679f2ed574913058a459bd88bc9761db7a66c5e75db89746c43
+# PR #74 の後の main に #72（#54 #55 #56 #60）を重ねた cam は 5e32292f…6c43。今の値は、それに #50 の整理を重ねた cam のもの。cam を直したら、流し直す前にここを直す
+CAM_SHA_EXPECTED=e3b3eb4c2ad84a69c975f663dc600e79690b2acd643ad5e36ae0a57f4f497877
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

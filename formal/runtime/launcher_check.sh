@@ -4,7 +4,7 @@
 # 全部まとめて（1 回）の計 21 回、cam sync を走らせ、走らせる前と後で各項目の中身・権限・種類（リンク先）を比べる。
 # 全部まとめた回は、続けてもう1回走らせ、2回目は何も変えないことも見る。
 # 書き換わってよいのは「2行目が cam の形で、中身が今の形と違う」もの（old-prof、old-def、user-edit、no-eol、glob-name、binary）だけで、
-# 書き換えた後の中身は今の形（launcher_text。cam の関数を子シェルで読んで取る）と同じ。
+# 書き換えた後の中身は今の形（launcher_text_v。cam の関数を子シェルで読んで取る）と同じ。
 # 使い方: formal/runtime/launcher_check.sh   （失敗があれば 1、中断は 2）
 LOG=/Users/konaito/Documents/cam/artifacts/issue-49/runtime/launcher_check.log
 guard_bin_skip=1   # ~/.cam/bin に偽物でないファイルを置く検査なので、bin の確かめは外す（どれも起動しない）
@@ -13,7 +13,7 @@ source "$(dirname "$0")/lib.sh"
 B="$HOME/.cam/bin"
 P="$HOME/.cam/profiles"
 
-cur() { (eval "$(cam_functions)"; launcher_text "$1" "$2"); }   # 今の形
+cur() { (eval "$(cam_functions)"; launcher_text_v "$1" "$2"; printf "%s" "$LAUNCHER_TEXT"); }   # 今の形
 # place <種類> : その種類のファイルを ~/.cam/bin に置き、名前を出す。書き換わるはずなら2列目に profile か default
 place() {
     case "$1" in

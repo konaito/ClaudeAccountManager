@@ -5,7 +5,7 @@
 走らせる前には毎回 guard を通した。guard は、HOME が一時ディレクトリであること、claude が偽物（目印の行つき）を指すことを確かめる。claude が無いはずの回では、見つからないことを確かめる。
 証拠は /Users/konaito/Documents/cam/artifacts/issue-49/runtime/ に置き、PR の前に runtime-00d59a1/ へ写した。run.sh を流し直すと runtime/ は上書きされるので、下の表の数字は runtime-00d59a1/ のログと合わせて読む。各検査のログ（<名前>.log）と、B5・B8 で読んだ JSON（json/、json-b4/、json-grid/）がある。
 期待値は、cam の関数を呼ばずに、検査の側で別に書いた判定にした。ただし書く前に cam は読んでいる。docs/invariants.md に無い規則は、コードの動きを期待値にした。R の「expiresAt が分からなければ走らせない」「claude が PATH に無ければ走らせない」と、L3 の「2行目が cam の形なら書き換える」がこれに当たる。
-cam の関数の出力と比べたものも2つある。L3 で書き換えた後の中身（launcher_text）と、B8 で比べる choose_of の名前。
+cam の関数の出力と比べたものも2つある。L3 で書き換えた後の中身（launcher_text_v）と、B8 で比べる choose_of の名前。
 L3 の binary と glob-name の2種類は、はじめ「書き換わらない」を期待値にしていて落ちた。その後、2行目が cam の形だから書き換わるのが cam の動きだとして、期待値を直した。
 
 | ID | 判定 | 道具と範囲 | 証拠のパス | 前提とコードとの対応 | 反例なら再現 |
