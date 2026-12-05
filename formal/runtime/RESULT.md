@@ -51,6 +51,17 @@ L3 の binary と glob-name の2種類は、はじめ「書き換わらない」
 == run.sh: 終了コード 0
 ```
 
+- main（ad51836、#47 と #63）を取り込んだ後の cam（sha256 642d8dec…48e6b4）でも、2026-12-05 に run.sh --quick を1回流した。件数は上と同じで、失敗0、終了コード 0 だった。全文は artifacts/issue-49/runtime/run-quick-ad51836.out にある。#47 は upgrade_launchers（L3）と usage・usage_json（U、B5、B8）を書き換えたが、refresh_one と cmd_re は変えていない。取り込み後の cam では refresh_check の全範囲を流していない
+
+```
+== refresh_check: 終了コード 0（27 秒）      # --quick の216通り、678件
+== usage_check: 終了コード 0（305 秒）       # 6686件
+== re_check: 終了コード 0（155 秒）          # 2856件
+== launcher_check: 終了コード 0（7 秒）      # 97件
+== cambar_check: 終了コード 0（151 秒）      # 2431件
+== run.sh: 終了コード 0
+```
+
 ## 確かめていないこと
 
 - 時刻の境目は ±10 秒で置いた。expiresAt − 300 = 今 の1秒の境目は締めていない
