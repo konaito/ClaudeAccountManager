@@ -1,0 +1,108 @@
+#!/bin/bash
+# cam sync の同期のロック（~/.cam/.sync.lock）と、書き込みの重なりの回帰テスト（issue #54・#55・#56）。
+# HOME を一時ディレクトリに替えて動かすので、本物の設定には触らない。
+# 2つの cam の並びは、formal/tla/gate/gatecmd（find・mkdir・rmdir・mktemp・chmod の前で合図を待つ偽物）で決め打ちにする。
+# 使い方: tests/sync_lock_test.sh   （失敗があれば終了コード 1）
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CAM="$ROOT/cam"
+GATECMD="$ROOT/formal/tla/gate/gatecmd"
+[[ -x "$GATECMD" ]] || { echo "FAIL $GATECMD が無い"; exit 1; }
+fail=0
+tmp=$(mktemp -d); tmp=$(cd "$tmp" && pwd -P)
+bg=()
+trap 'for p in ${bg[@]+"${bg[@]}"}; do kill "$p" 2>/dev/null; done; rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"
+P="$HOME/.cam/profiles"
+LOCK="$HOME/.cam/.sync.lock"
+mkdir -p "$HOME/.claude" "$P/ceo" "$P/cto" "$tmp/gatebin"
+for c in find mkdir rmdir mktemp chmod; do ln -s "$GATECMD" "$tmp/gatebin/$c"; done
+
+ok() { echo "ok   $1"; }
+ng() { echo "FAIL $1"; [[ -n "${2:-}" ]] && echo "     $2"; fail=1; }
+check() { if [[ "$2" == "$3" ]]; then ok "$1"; else ng "$1" "want: $3 / got: $2"; fi; }
+reset() {
+    rm -rf "$LOCK" "$HOME/.cam/.sync.break"
+    printf '%s\n' '{"mcpServers":{"a":{"type":"http","url":"https://a"}},"projects":{}}' >"$HOME/.claude.json"
+    printf '%s\n' '{"mcpServers":{"a":{"type":"http","url":"https://a"}}}' >"$P/ceo/.claude.json"
+    printf '%s\n' '{"mcpServers":{"a":{"type":"http","url":"https://a"},"b":{"type":"http","url":"https://b"}}}' >"$P/cto/.claude.json"
+    printf '%s\n' '["a"]' >"$HOME/.cam/mcp-distributed.json"
+}
+old() { touch -t "$(date -v-5M +%Y%m%d%H%M.%S)" "$1"; }
+keys() { jq -c '.mcpServers | keys' "$1"; }
+
+# 1. 止まった cam（pid のプロセスが無い）のロックは、新しくても待たずに消して取る
+reset
+sleep 0 & dead=$!; wait "$dead"
+mkdir "$LOCK"; echo "$dead" >"$LOCK/pid"
+start=$(date +%s)
+"$CAM" sync ceo >/dev/null 2>&1; rc=$?
+took=$(( $(date +%s) - start ))
+check "止まった cam のロック: 終了コード 0" "$rc" 0
+[[ $took -lt 3 ]] && ok "止まった cam のロック: 5秒待たずに取る（${took} 秒）" || ng "止まった cam のロック: 5秒待たずに取る" "${took} 秒"
+check "止まった cam のロック: ロックを取れたので b を大元へ取り込む" "$(keys "$HOME/.claude.json")" '["a","b"]'
+[[ -e "$LOCK" ]] && ng "止まった cam のロック: 同期のあとにロックを残さない" || ok "止まった cam のロック: 同期のあとにロックを残さない"
+
+# 2. 生きている cam のロックは、1分より古くても消さない。取れないまま進んでも、プロファイルで足した MCP は消さない（#54）
+reset
+sleep 60 & alive=$!; bg+=("$alive")
+mkdir "$LOCK"; echo "$alive" >"$LOCK/pid"; old "$LOCK"
+"$CAM" sync ceo >/dev/null 2>&1; rc=$?
+check "生きている cam の古いロック: 終了コード 0" "$rc" 0
+check "生きている cam の古いロック: 消さない" "$(cat "$LOCK/pid" 2>/dev/null)" "$alive"
+check "生きている cam の古いロック: cto の b は残る" "$(keys "$P/cto/.claude.json")" '["a","b"]'
+check "生きている cam の古いロック: 大元の MCP は ceo に配る" "$(keys "$P/ceo/.claude.json")" '["a"]'
+kill "$alive" 2>/dev/null; wait "$alive" 2>/dev/null
+
+# 3. 台帳にある名前（大元から消した MCP）は、ロックを取れなくても今までどおりプロファイルから消す
+reset
+printf '%s\n' '["a","b"]' >"$HOME/.cam/mcp-distributed.json"
+mkdir "$LOCK"   # pid の無い新しいロック（mkdir した直後の cam）は消さない
+"$CAM" sync ceo >/dev/null 2>&1
+check "取れないとき: 台帳にある b は cto から消す" "$(keys "$P/cto/.claude.json")" '["a"]'
+[[ -d "$LOCK" ]] && ok "pid の無い新しいロックは消さない" || ng "pid の無い新しいロックは消さない"
+
+# 4. 古いロックを2つの cam が同時に古いと見ても、先に消して取り直した cam のロックを、後の cam は消さない（S10）。
+#    A と B がどちらも古いと見る → B が消す役（.sync.break）を取って消し、ロックを取る → A が消す役を取る。
+#    A は消す役の中で読み直し、B が生きているので消さない。A は B が手放した後に取る。
+reset
+mkdir "$LOCK"; old "$LOCK"
+G="$tmp/gate4"; mkdir -p "$G"
+w() { local k="$1"; shift; printf '%s\n' "$@" >"$G/wait.$k"; }
+w B.find.1 done.A.find.1           # 2つとも古いと見る
+w A.mkdir.1 done.B.mkdir.2         # A の消す役の mkdir は、B がロックを取った後
+w B.rmdir.3 done.A.rmdir.1         # B は、A が消す役を手放すまでロックを持つ
+run() { local id="$1"; shift; ( export GATE_DIR="$G" GATE_ID="$id" GATE_MATCH="$HOME/.cam/.sync" PATH="$tmp/gatebin:$PATH"; "$CAM" "$@" >"$G/out.$id" 2>&1; echo $? >"$G/rc.$id" ); }
+run A sync ceo & run B sync cto & wait
+log=$(sort -n "$G/log")
+grep -q timeout <<<"$log" && ng "S10: 決めた順に進む（待ちの打ち切りなし）" "$(grep timeout <<<"$log")" || ok "S10: 決めた順に進む（待ちの打ち切りなし）"
+check "S10: 終了コード A B" "$(cat "$G/rc.A") $(cat "$G/rc.B")" "0 0"
+# B がロックを持つ間（B の mkdir 成功から B のロックの rmdir の終わりまで）に、A はロックを rmdir しない
+bad=$(awk -v lock="$LOCK" '
+    $2 == "end" { split($3, k, "."); id = k[1]; name = k[2] }
+    $2 == "start" { split($3, k, "."); path[$3] = $4 }
+    $2 == "end" && path[$3] == lock && name == "mkdir" && $4 == "rc=0" { held[id] = 1; n = 0; for (x in held) n += held[x]; if (n > m) m = n }
+    $2 == "end" && path[$3] == lock && name == "rmdir" { if (held[id]) held[id] = 0; else for (x in held) if (held[x] && x != id) hit = 1 }
+    END { print (m + 0) " " (hit + 0) }' <<<"$log")
+check "S10: 同時にロックを持った数の最大、持ち主以外がロックを消した回数" "$bad" "1 0"
+grep -q '^[0-9.]* end A.find.2 ' <<<"$log" && ng "S10: A は消す役の中で、生きている B のロックを古いと見ない" "A が pid の無いロックとして読み直した" \
+    || ok "S10: A は消す役の中で、生きている B のロックを古いと見ない"
+check "S10: ロックは最後に残らない" "$([[ -e "$LOCK" ]] && echo あり || echo なし)" なし
+
+# 5. 書き込みの重なり（#56）: cam が ceo の .claude.json を読んでから置き換えるまでに別のプロセスが書いても、その値は消えない
+reset
+"$CAM" sync ceo >/dev/null 2>&1
+jq '.mcpServers.c = {"type":"http","url":"https://c"}' "$HOME/.claude.json" >"$tmp/x" && /bin/mv "$tmp/x" "$HOME/.claude.json"
+G="$tmp/gate5"; mkdir -p "$G"
+printf '%s\n' writer.done >"$G/wait.A.chmod.1"
+( export GATE_DIR="$G" GATE_ID=A GATE_MATCH="$P/ceo/.claude.json.cam." PATH="$tmp/gatebin:$PATH"; "$CAM" sync cto >"$G/out.A" 2>&1; echo $? >"$G/rc.A" ) &
+for ((i = 0; i < 200; i++)); do [[ -e "$G/start.A.chmod.1" ]] && break; sleep 0.05; done
+jq '.numStartups = 7 | .mcpServers.added = {"type":"http","url":"https://added"}' "$P/ceo/.claude.json" >"$tmp/y" && /bin/mv "$tmp/y" "$P/ceo/.claude.json"
+: >"$G/writer.done"
+wait
+check "重なり: 終了コード" "$(cat "$G/rc.A")" 0
+check "重なり: 別のプロセスの書いた値が残り、cam の写す MCP（b、c）も入る" \
+    "$(jq -c '[.numStartups, (.mcpServers | keys)]' "$P/ceo/.claude.json")" '[7,["a","added","b","c"]]'
+check "重なり: 一時ファイルを残さない" "$(ls "$P/ceo" | grep -c '\.cam\.')" 0
+
+exit $fail

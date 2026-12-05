@@ -203,15 +203,70 @@ sync_profile() {
     upgrade_launchers
 }
 
+# ---- 同期のロック（issue #55） ----
+# ロックは ~/.cam/.sync.lock のフォルダで、取れたかは mkdir の結果だけで決める。取った cam は中の pid に自分の pid を書く。
+# 止まった cam が残したロックは次のどちらかで、消してよい。
+#   - pid がある: その pid のプロセスが無い（kill -0 が通らない）。生きていれば、何分たっていても消さない
+#   - pid が無い: 1分より古い（前の版の cam のロック、mkdir の直後に止まった cam）。pid が無くても新しいものは、
+#     mkdir してから pid を書くまでの間なので消さない
+# 消すのは、別の排他（~/.cam/.sync.break の mkdir）を取ってから、古いかをもう一度確かめた後だけにする。
+# 古いと見てから消すまでの間に、別の cam が古いロックを消して取り直していても、取り直したロックは生きているので消さない。
+# .sync.break の名前に .sync.lock を含めないのは、ロックの mkdir・rmdir と混ざらないようにするため。
+# .sync.break は数ミリ秒しか持たないので、1分より古ければ止まった cam の残りとして消す。
+# 確かめていない残り: pid が別のプロセスに使い回されると、止まった cam のロックを生きているとみなし、
+# そのプロセスが終わるまでロックを取れない（取れないときもプロファイルの MCP は消さない。sync_claude_json）。
+sync_lock_stale() {
+    local lock="$1" pid=""
+    [[ -d "$lock" ]] || return 1
+    [[ -f "$lock/pid" ]] && { pid=$(<"$lock/pid") || pid=""; } 2>/dev/null
+    if [[ "$pid" =~ ^[0-9]+$ ]]; then
+        ! kill -0 "$pid" 2>/dev/null
+        return
+    fi
+    [[ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]]
+}
+
+sync_lock_clear_stale() {
+    local lock="$1" brk="$CAM_HOME/.sync.break"
+    sync_lock_stale "$lock" || return 0
+    if ! mkdir "$brk" 2>/dev/null; then
+        if [[ -n "$(find "$brk" -maxdepth 0 -mmin +1 2>/dev/null)" ]]; then rmdir "$brk" 2>/dev/null || true; fi
+        return 0
+    fi
+    if sync_lock_stale "$lock"; then
+        rm -f "$lock/pid"
+        rmdir "$lock" 2>/dev/null || true
+    fi
+    rmdir "$brk" 2>/dev/null || true
+    return 0
+}
+
+# 自分のロックだけを手放す。中の pid が自分でなければ触らない。rmdir の失敗では止まらない
+sync_lock_release() {
+    local lock="$1" pid=""
+    [[ -f "$lock/pid" ]] && { pid=$(<"$lock/pid") || pid=""; } 2>/dev/null
+    [[ "$pid" == "$$" ]] || return 0
+    rm -f "$lock/pid"
+    rmdir "$lock" 2>/dev/null || true
+    return 0
+}
+
 # 全プロファイルの .claude.json を同期する。先にプロファイルで足された MCP を大元へ取り込み、
 # それから大元の mcpServers と信頼済みフォルダを、ログイン済み（.claude.json がある）の全プロファイルへ写す。
-# 同時に起動した cam sync が大元を書き合わないよう、mkdir のロックで1つずつにする。取れなければ写すだけにする。
+# 同時に起動した cam sync が大元を書き合わないよう、同期のロックで1つずつにする。約5秒待っても取れなければ、
+# 取り込みと共通の項目を飛ばして写すだけにする。そのときも、プロファイルで足した MCP は消さない（issue #54）。
 sync_all_claude_json() {
     local self="$1" lock="$CAM_HOME/.sync.lock" i got=0 plan
-    # 前の cam が途中で止まって残したロック（1分より古いもの）は消す
-    [[ -d "$lock" && -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]] && rmdir "$lock" 2>/dev/null
+    # 同期を始めたときの台帳。プロファイルにだけある MCP を消すか残すかを、これで決める（sync_claude_json）
+    SYNC_LEDGER_AT_START='[]'
+    [[ -f "$MCP_LEDGER" ]] && { SYNC_LEDGER_AT_START=$(<"$MCP_LEDGER") || SYNC_LEDGER_AT_START='[]'; } 2>/dev/null
+    sync_lock_clear_stale "$lock"
     for ((i = 0; i < 50; i++)); do
-        if mkdir "$lock" 2>/dev/null; then got=1; break; fi
+        if mkdir "$lock" 2>/dev/null; then
+            got=1
+            printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
+            break
+        fi
         sleep 0.1
     done
     # 書き込みは if の条件の外で行う（条件の中では set -e が効かず、書き損じた一時ファイルで置き換えうる）
@@ -221,10 +276,10 @@ sync_all_claude_json() {
         apply_sync_plan "$self" "$got" "$plan"
     else
         # 読めないファイルがあるときは、前の版と同じく1つずつ読んで同期する
-        [[ $got == 1 ]] && adopt_profile_mcp
+        if [[ $got == 1 ]]; then adopt_profile_mcp; fi
         sync_each_claude_json "$self"
     fi
-    [[ $got == 1 ]] && rmdir "$lock" 2>/dev/null
+    if [[ $got == 1 ]]; then sync_lock_release "$lock"; fi
     return 0
 }
 
@@ -509,17 +564,26 @@ apply_model_plan() {
 
 # 取り込む MCP（JSON のオブジェクト）を大元の mcpServers に足す。jq が失敗したら 1 を返す。
 # if や || の中から呼ぶので set -e が効かない。前の版と同じく、mktemp・chmod・mv が失敗したら cam を止める
+# 読んでから置き換えるまでの間に大元が書き換わっていたら、読み直してやり直す（issue #56）。
 adopt_write_master() {
-    local add="$1" tmp
-    tmp=$(mktemp "$HOME/.claude.json.cam.XXXXXX") || exit 1
-    if jq --argjson a "$add" '.mcpServers = ((.mcpServers // {}) + $a)' "$MASTER_JSON" >"$tmp" && [[ -s "$tmp" ]]; then
-        chmod 600 "$tmp" || exit 1
-        mv "$tmp" "$MASTER_JSON" || exit 1
-        echo "cam: プロファイルで足された MCP を ~/.claude.json に取り込みました: $(jq -r 'keys | join(", ")' <<<"$add")" >&2
-    else
-        rm -f "$tmp"
-        return 1
-    fi
+    local add="$1" raw text try rc
+    for ((try = 1; try <= 3; try++)); do
+        { raw=$(<"$MASTER_JSON"); } 2>/dev/null || return 1
+        text=$(jq --argjson a "$add" '.mcpServers = ((.mcpServers // {}) + $a)' <<<"$raw") || return 1
+        [[ -n "$text" ]] || return 1
+        rc=0
+        replace_if_unchanged "$MASTER_JSON" 1 "$raw" "$text" || rc=$?
+        case $rc in
+            0)
+                echo "cam: プロファイルで足された MCP を ~/.claude.json に取り込みました: $(jq -r 'keys | join(", ")' <<<"$add")" >&2
+                return 0
+                ;;
+            1) ;;
+            *) exit 1 ;;
+        esac
+    done
+    echo "cam: ~/.claude.json は書いている間に書き換わり続けたので、今回は MCP を取り込みません" >&2
+    return 1
 }
 
 write_ledger() {
@@ -570,8 +634,15 @@ trusted_dirs() {
 # どれかのアカウントで信頼したフォルダを写す。変わるときだけ書き換える。
 # 配る MCP と信頼済みフォルダを $2・$3 で渡されたときは、それを使う（sync_plan で求めたもの）。
 # $4 に共通の値（SHARE_PLAN の c）を渡されたときは、それも当てる（issue #45）。$2 を null、$3 を [] にすると共通の値だけを当てる。
+# 大元にも、同期を始めたときの台帳にも無い名前の MCP（プロファイルで足したもので、まだ大元へ取り込んでいないもの）は、
+# 大元の mcpServers を写すときも消さずに残す（issue #54）。ロックを取れなかった同期は取り込みをしないので、
+# 前の版はここで消していた。台帳にある名前は大元から消されたものなので、今までどおり消す。
+# 同じ名前で中身が違うときは大元が勝つ。ロックを取れた同期では、残す名前はもう大元へ取り込んであるので、結果は前の版と同じになる。
+# 書くときは replace_if_unchanged で、読んだ後に書き換わっていないかを確かめてから置き換える（issue #56）。
+# 書き換わっていたら読み直して、MCP と信頼済みフォルダを当て直す。共通の値（$4）は読み直す前の計画の値なので、
+# 当て直さずに次の同期に任せる（当てると、Claude Code が今書いた値を古い値で戻しうる）。
 sync_claude_json() {
-    local dir="$1" pj="$1/.claude.json" mcp trusted cur new tmp share="${4:-null}"
+    local dir="$1" pj="$1/.claude.json" mcp trusted cur new raw had try rc share="${4:-null}" ledger
     if [[ $# -ge 3 ]]; then
         mcp="$2" trusted="$3"
     elif [[ -f "$MASTER_JSON" ]]; then
@@ -581,20 +652,63 @@ sync_claude_json() {
         mcp=null
         trusted=$(trusted_dirs)
     fi
-    if [[ -f "$pj" ]]; then
-        cur=$(jq -c . "$pj" 2>/dev/null) || { echo "cam: $pj を読めないので MCP と信頼済みフォルダは同期しません" >&2; return 0; }
-    else
-        cur='{}'
+    ledger=${SYNC_LEDGER_AT_START:-}
+    if [[ -z "$ledger" ]]; then
+        { ledger=$(<"$MCP_LEDGER") || ledger='[]'; } 2>/dev/null
     fi
-    new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" "$SHARE_DEFS"'
-        (if $m == null then . else .mcpServers = $m end)
-        | reduce $t[] as $p (.; .projects[$p].hasTrustDialogAccepted = true)
-        | if $c == null then . else apply_share($c) end' <<<"$cur")
-    [[ "$new" == "$cur" && -f "$pj" ]] && return 0
-    tmp=$(mktemp "$dir/.claude.json.cam.XXXXXX")
-    jq . <<<"$new" >"$tmp"
-    chmod 600 "$tmp"
-    mv "$tmp" "$pj"
+    for ((try = 1; try <= 3; try++)); do
+        if [[ -f "$pj" ]]; then
+            had=1
+            { raw=$(<"$pj") || raw=""; } 2>/dev/null
+            cur=$(jq -c . <<<"$raw" 2>/dev/null) || { echo "cam: $pj を読めないので MCP と信頼済みフォルダは同期しません" >&2; return 0; }
+        else
+            had=0 raw="" cur='{}'
+        fi
+        new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" "$SHARE_DEFS"'
+            ($l | try fromjson catch [] | if type == "array" then . else [] end) as $l
+            | (if $m == null then .
+               else .mcpServers = ((.mcpServers // {} | if type == "object" then . else {} end
+                   | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))) + $m) end)
+            | reduce $t[] as $p (.; .projects[$p].hasTrustDialogAccepted = true)
+            | if $c == null then . else apply_share($c) end' <<<"$cur")
+        [[ "$new" == "$cur" && $had == 1 ]] && return 0
+        rc=0
+        replace_if_unchanged "$pj" "$had" "$raw" "$(jq . <<<"$new")" || rc=$?
+        case $rc in
+            0) return 0 ;;
+            1) share=null ;;
+            *) die "$pj を書けませんでした" ;;
+        esac
+    done
+    echo "cam: $pj は書いている間に書き換わり続けたので、今回は同期しません" >&2
+    return 0
+}
+
+# 書き込みの重なり（issue #56）。Claude Code は cam のロックを使わずに .claude.json を書くので、cam が読んでから
+# 置き換えるまでの間に Claude Code が書いた値を、置き換えで消さないようにする。
+# replace_if_unchanged <ファイル> <読んだときにあったか（1/0）> <読んだときの中身> <書く中身>
+# 書く中身を一時ファイル（<ファイル>.cam.XXXXXX）に書いて chmod 600 し、置き換える直前にファイルをもう一度読む。
+# 読んだときと同じ（無かったファイルはまだ無い）ときだけ mv で置き換えて 0 を返す。違えば一時ファイルを消して 1 を返す
+# （呼んだ側が読み直してやり直す）。一時ファイルを作れない、書けない、置き換えられないときは 2 を返す。
+# 確かめてから mv するまでの間（ミリ秒ほど）に書かれた値は、これでも消える。
+replace_if_unchanged() {
+    local f="$1" had="$2" before="$3" text="$4" tmp now=""
+    tmp=$(mktemp "$f.cam.XXXXXX") || return 2
+    if ! printf '%s\n' "$text" >"$tmp" || ! chmod 600 "$tmp"; then
+        rm -f "$tmp"
+        return 2
+    fi
+    if [[ $had == 1 ]]; then
+        [[ -f "$f" ]] && { now=$(<"$f") || now=""; } 2>/dev/null
+        if [[ ! -f "$f" || "$now" != "$before" ]]; then
+            rm -f "$tmp"
+            return 1
+        fi
+    elif [[ -e "$f" ]]; then
+        rm -f "$tmp"
+        return 1
+    fi
+    mv "$tmp" "$f" || { rm -f "$tmp"; return 2; }
 }
 
 # 起動したフォルダを、Claude Code が信頼を探す範囲で信頼済みにする（issue #24）。
@@ -605,7 +719,7 @@ sync_claude_json() {
 # 外なら起動したフォルダを書く。書く先がホームフォルダになるときは書かない（Claude Code もホームの信頼は記録しない）。
 # 書く先は ~/.claude.json とログイン済みの全プロファイルの .claude.json。読めないファイルは書かない。
 trust_cwd() {
-    local cwd home d root="" key f tmp need
+    local cwd home d root="" key f need
     local -a range=() files=()
     cwd=$(pwd -P 2>/dev/null) || return 0
     home=$(cd "$HOME" 2>/dev/null && pwd -P) || home="$HOME"
@@ -635,14 +749,23 @@ trust_cwd() {
     fi
     while IFS= read -r f; do
         [[ -n "$f" ]] || continue
-        tmp=$(mktemp "$f.cam.XXXXXX") || continue
-        if jq --arg k "$key" '.projects[$k].hasTrustDialogAccepted = true' "$f" >"$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
-            chmod 600 "$tmp"
-            mv "$tmp" "$f"
-        else
-            rm -f "$tmp"
-        fi
+        trust_write "$f" "$key"
     done <<<"$need"
+    return 0
+}
+
+# 1つのファイルで、フォルダを信頼済みにする。読んでから置き換えるまでの間に書き換わっていたら、読み直してやり直す（issue #56）
+trust_write() {
+    local f="$1" key="$2" raw text try rc
+    for ((try = 1; try <= 3; try++)); do
+        { raw=$(<"$f"); } 2>/dev/null || return 0
+        text=$(jq --arg k "$key" '.projects[$k].hasTrustDialogAccepted = true' <<<"$raw" 2>/dev/null) || return 0
+        [[ -n "$text" ]] || return 0
+        rc=0
+        replace_if_unchanged "$f" 1 "$raw" "$text" || rc=$?
+        [[ $rc == 1 ]] || return 0
+    done
+    echo "cam: $f は書いている間に書き換わり続けたので、今回は信頼済みにしません" >&2
     return 0
 }
 
@@ -982,8 +1105,9 @@ fallback_of() {
 # 控え（cached）の値は、取った時刻が STALE_SECONDS 以内なら取れた値と同じに扱い、それより古ければ
 # 使用率の分からないコマンドとして扱う。同じスコアならコマンド順で先のほう。
 # CAM_TEST_NOW で今の時刻（epoch 秒）を差し替えられる（選び方を試す用）。
+# cam usage は USAGE_NOW に時刻を1回だけ取って渡す。JSON の fetched_at と同じ値にするため（issue #60）。
 choose_of() {
-    awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v rr="$RESERVE_RATE" -v rh="$RESERVE_HOURS" \
+    awk -v now="${USAGE_NOW:-${CAM_TEST_NOW:-$(date +%s)}}" -v rr="$RESERVE_RATE" -v rh="$RESERVE_HOURS" \
         -v ww="$WEEKLY_WEIGHT" -v dh="$EST_FIVE" -v dw="$EST_WEEK" -v stale="$STALE_SECONDS" '
         $2 != "ok" && $2 != "cached" { unknown = 1; next }
         $2 == "cached" && now - $7 > stale { unknown = 1; next }
@@ -1109,7 +1233,7 @@ usage_json() {
             "x$at" "x$fable" "x$rf" "x${model:-}" "x${msrc:-}" "x${watch:-1}")
     done <<<"$rows"
     jq -n ${fmt[@]+"${fmt[@]}"} --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
-        --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "$(date +%s)" \
+        --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "${USAGE_NOW:-$(date +%s)}" \
         'def num: if . == "" or . == "-" then null else tonumber end;
          def at: if . == "" or . == "0" then null else tonumber end;
          $ARGS.positional | map(.[1:]) | if length % 15 != 0 then error("cam: usage_json の値の数が違う") else . end
@@ -1168,6 +1292,9 @@ cmd_usage() {
     [[ $json == 1 ]] && load_json_facts "$rows"
     # 引数なしの cam auto が今のフォルダで起動するときのモデルで選ぶ（issue #43）
     models=$(models_of_rows "$rows")
+    # 控えの古さを決める時刻（choose_of）と JSON の fetched_at に同じ値を使う。CamBar は fetched_at で古さを決めるので、
+    # 別々に時刻を取ると、5時間の境目で cam が控えの値で選んだ best を CamBar が「不明」と出す（issue #60）
+    USAGE_NOW=${CAM_TEST_NOW:-$(date +%s)}
     read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
     if [[ $json == 1 ]]; then
         targets=$(auto_refresh_targets <<<"$rows")
@@ -1180,6 +1307,8 @@ cmd_usage() {
             rows=$(auto_refresh "$rows" "$targets")
             # 更新で Claude Code が .claude.json を書き換えるので、メールは読み直す
             JSON_FACTS_LOADED=0
+            # 更新には数秒かかるので、選び直す前に時刻を取り直す
+            USAGE_NOW=${CAM_TEST_NOW:-$(date +%s)}
             read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
             targets=$(auto_refresh_targets <<<"$rows")
         fi
