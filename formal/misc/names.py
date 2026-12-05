@@ -4,7 +4,7 @@ L2: valid_name（cam 96行）の正規表現 ^[a-z][a-z0-9_-]*$ に合う文字�
     z3 の文字列と正規表現の理論で証明する。bash の [[ =~ ]] は ERE で、この式には ERE と z3 で意味の違う記号が無い。
     ロケールによって [a-z] が英小文字以外を含むことがあるので、bash の [[ =~ ]] で全部の1バイト文字と
     英小文字で始まる2文字を試し、z3 のモデルと同じ答えになることも確かめる。
-L5: watches_fable（1286〜1298行）に、fable を含む名前（大文字小文字、[1m] の有無、前後の語）と別名
+L5: watches_fable_v（1286〜1298行）に、fable を含む名前（大文字小文字、[1m] の有無、前後の語）と別名
     （opus・sonnet・haiku と ANTHROPIC_DEFAULT_*_MODEL）の組を全部渡し、1 が返ることを見る（有界検査）。
 
 使い方: uv run --with z3-solver python formal/misc/names.py
@@ -89,7 +89,7 @@ def l5():
                 if k.startswith("ANTHROPIC_"):
                     del e[k]
             e.update(env)
-            o = subprocess.run(["bash", "-c", f'set +eu; source "{src}"; watches_fable "$1"', "_", m],
+            o = subprocess.run(["bash", "-c", f'set +eu; source "{src}"; watches_fable_v "$1"; echo "$WATCH"', "_", m],
                                capture_output=True, text=True, env=e, timeout=10).stdout.strip()
             if o != "1":
                 bad.append((env, m, o))
