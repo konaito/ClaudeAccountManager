@@ -1462,9 +1462,11 @@ watches_fable() {
 }
 
 # watches_fable と同じ値を WATCH に入れる（サブシェルを作らずに呼ぶため）
+# $2 は読み替えでたどった環境変数の名前（空白区切り）。別名が自分か、ほかの別名を経て自分を指すと（ANTHROPIC_DEFAULT_OPUS_MODEL=opus など）
+# 呼び直しが終わらなかったので、同じ環境変数に2回来たらモデルが決まらないとみなし、Fable の週枠を見る（issue #59）
 WATCH=""
 watches_fable_v() {
-    local m="$1" v="" r
+    local m="$1" seen="${2:-}" v="" r
     if shopt -q nocasematch; then r=1; else r=0; fi
     shopt -s nocasematch
     [[ "$m" == *"[1m]" ]] && m=${m%????}
@@ -1479,7 +1481,8 @@ watches_fable_v() {
     [[ $r == 1 ]] || shopt -u nocasematch
     # 別名は ANTHROPIC_DEFAULT_<OPUS など>_MODEL で別のモデルに向けられる
     if [[ -n "$v" ]]; then
-        if [[ -n "${!v:-}" ]]; then watches_fable_v "${!v}"; else WATCH=0; fi
+        if [[ " $seen " == *" $v "* ]]; then WATCH=1
+        elif [[ -n "${!v:-}" ]]; then watches_fable_v "${!v}" "$seen $v"; else WATCH=0; fi
     else
         WATCH=$m
     fi
