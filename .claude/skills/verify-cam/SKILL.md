@@ -21,6 +21,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
   - `managed`: `settings` に managed-settings を足したもの
   - `limit`: 全部が上限
   - `fallback`: 保護枠を使う候補しか無く、期限切れのコマンドがある（更新を試す）
+  - `fresh`: 60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
 
 ## Doctor
 
@@ -73,4 +74,5 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 - `scripts/drive.sh`: 1回走らせて証拠を残す
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
-- 回帰テストは `tests/*.sh`（14本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
+- 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
+- 回帰テストは `tests/*.sh`（15本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

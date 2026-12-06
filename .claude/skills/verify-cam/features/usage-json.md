@@ -7,6 +7,7 @@ CamBar（メニューバーのアプリ）が5分ごとに読む JSON。全コ�
 - `json-accounts` `.accounts[]` の name、email、status、reason、使用率、リセット時刻、model、model_source、watches_fable
 - `json-choice` `.best`、`.choice`、`.next_available`
 - `json-refresh` `--refresh` の1件目の `.refreshing`、偽の claude が `-p /usage` で呼ばれること、2件目
+- `json-fresh` 60秒以内の控えから返した行は `.status` が `ok` のまま `.from_cache` が `true`、`.as_of` が控えを取った時刻（issue #51）。`--refresh` は控えを飛ばす
 - `json-env` `ANTHROPIC_MODEL` や `ANTHROPIC_DEFAULT_*_MODEL` があるときの `.accounts[].model`
 
 ## How to get to it (user POV)
@@ -23,6 +24,7 @@ Preconditions:
 - **値の形.** `scripts/drive.sh mixed -- usage --json` を走らせる。終了コード 0。`jq -r '.best' stdout.txt` が `cc`、`jq -c '[.accounts[].status]'` が `["ok","cached","cached","notoken","notoken","error","cached","ok"]`、aa の `seven_day` が `33.33`
 - **壊れた .claude.json.** `scripts/drive.sh badjson -- usage --json` を走らせる。終了コード 0 で JSON が出る。aa のメールは `?`、bb は空、cc は `未ログイン`、ff（値が2つ）は `未ログイン` が2行、gg は改行と US を含むメールがそのまま入る
 - **更新.** `scripts/drive.sh mixed -- usage --json --refresh` を走らせる。標準出力の1件目の `.refreshing` が `["dd"]`、`claude_calls.txt` に dd のプロファイルで `-p /usage` が1行
+- **60秒以内の控え.** `scripts/drive.sh fresh -- usage --json` を走らせる。`jq -c '[.accounts[] | [.name, .status, .five_hour, .from_cache]]'` が `[["aa","ok",12.5,true],["bb","ok",40,false],["cc","ok",30,true]]`、`.best` が `aa`、aa の `.as_of` が 1796221890。`scripts/drive.sh fresh -- usage --json --refresh` では aa が `["aa","ok",80,false]`（取り直した値）、cc は Keychain が無いので `["cc","cached",30,true]`、`.best` が `cc`
 - **環境変数.** `scripts/drive.sh settings ANTHROPIC_MODEL=fable -- usage --json` を走らせる。全コマンドの `.model` が `fable`、`.model_source` が `ANTHROPIC_MODEL`
 - **Proof.** `stdout.txt` を `jq` で読んだ値と `exit_code.txt`
 

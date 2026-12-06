@@ -43,6 +43,9 @@ for f in "$H/.cam/bin"/*; do
     printf '%s\n200' "{\"five_hour\":{\"utilization\":10,\"resets_at\":\"$r5\"},\"seven_day\":{\"utilization\":20,\"resets_at\":\"$r7\"},\"limits\":[]}" >"$tmp/api/$n"
 done
 export CAM_TEST_KEYCHAIN="$tmp/kc" CAM_TEST_API="$tmp/api" CAM_TEST_PS=/dev/null
+# 続けて呼ぶと、60秒以内の控えを API の代わりに返す（issue #51）。ここでは毎回 Keychain と API を読む経路を測るので切る。
+# 前の版はこの変数を読まないので、比べる条件は変わらない。2回目の時間は bench/usage_second.sh で測る
+export CAM_USAGE_FRESH_SECONDS=0
 mkdir -p "$tmp/fakebin"
 printf '#!/bin/sh\necho "cam-bench: claude が呼ばれた" >&2\nexit 1\n' >"$tmp/fakebin/claude"
 chmod +x "$tmp/fakebin/claude"

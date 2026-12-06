@@ -25,7 +25,7 @@ fx_init() {
     export PATH="$FX/fakebin:$PATH" TZ=Asia/Tokyo
     export CAM_TEST_KEYCHAIN="$FX/kc" CAM_TEST_API="$FX/api" CAM_TEST_PS="$FX/ps" CAM_TEST_NOW=$FIXED_NOW
     export CAM_TEST_MANAGED_SETTINGS="$FX/managed-settings.json"
-    unset CAM_TEST_USAGE CAM_TEST_API_LOG ANTHROPIC_MODEL ANTHROPIC_DEFAULT_MODEL ANTHROPIC_DEFAULT_FABLE_MODEL \
+    unset CAM_TEST_USAGE CAM_TEST_API_LOG CAM_USAGE_FRESH_SECONDS ANTHROPIC_MODEL ANTHROPIC_DEFAULT_MODEL ANTHROPIC_DEFAULT_FABLE_MODEL \
         ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL CLAUDE_CONFIG_DIR
     export HOME="$FX/home"
 }
@@ -85,6 +85,7 @@ pick() {  # pick <名前> <モデル>。/model の保存の控え
 #   settings  settings.json の model、env.ANTHROPIC_MODEL、agent だけ、remote-settings、managed、作業フォルダの settings、/model の保存
 #   limit     全部が上限（cam auto は起動せずに終わる）
 #   fallback  保護枠を使う候補しか無く、期限切れのコマンドがある（cam auto と --refresh が更新を試す）
+#   fresh     60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
 scene() {
     rm -rf "$HOME" "$FX/kc" "$FX/api" "$FX/work/.claude" "$FX/claude_calls" "$CAM_TEST_MANAGED_SETTINGS"
     mkdir -p "$HOME/.cam/bin" "$HOME/.cam/profiles" "$HOME/.claude/projects/p" "$FX/kc" "$FX/api"
@@ -144,6 +145,11 @@ scene() {
         fallback)
             cmd aa; login aa "$HOME/.cam/profiles/aa/.claude.json"; key aa 3600; api aa 200 10 97.5
             cmd bb; login bb "$HOME/.cam/profiles/bb/.claude.json"; key bb -60; api bb 200 5 5; cache bb 5 5 99999
+            ;;
+        fresh)
+            cmd aa; login aa "$HOME/.cam/profiles/aa/.claude.json"; key aa 3600; api aa 200 80 80; cache aa 12.5 20 30
+            cmd bb; login bb "$HOME/.cam/profiles/bb/.claude.json"; key bb 3600; api bb 200 40 40; cache bb 5 5 90
+            cmd cc; login cc "$HOME/.cam/profiles/cc/.claude.json"; api cc 200 1 1; cache cc 30 30 10
             ;;
         *) echo "中断: 知らないシーン: $1" >&2; exit 2 ;;
     esac
