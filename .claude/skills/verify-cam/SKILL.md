@@ -60,7 +60,7 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 
 ## Evidence
 
-- 置き場は本体の checkout の `artifacts/`（gitignore 済み）。作業ツリーの中には置かない。既定は `~/Documents/cam/artifacts/verify-cam/drive-<時刻>-<シーン>/` と `.../compare-<時刻>/`
+- 置き場は本体の checkout の `artifacts/`（gitignore 済み）。作業ツリーの中には置かない。既定は `~/Documents/cam/artifacts/verify-cam/drive-<時刻>-<シーン>/`（同じ秒に続けて走らせたときは `-2`、`-3` が付く） と `.../compare-<時刻>/`
 - `drive.sh` は `command.txt`（走らせた cam の版、シーン、コマンド）、`stdout.txt`、`stderr.txt`、`exit_code.txt`、`home_files.txt`（走った後の偽の HOME）、`claude_calls.txt` を残す
 - `compare_old_new.sh` は組み合わせごとに `<シーン>.<コマンド>.{old,new}.{out,err,rc,home,calls}` と、差があったときの `diff.*`、全体の `summary.txt` を残す。差があれば終了コード 1
 - 判定は文言の雰囲気でなく、終了コード、`--json` の値（`jq` で `.best`、`.accounts[].status`、`.model`）、`cam auto:` の行、起動用コマンドが出す `launched <名前>`、書かれたファイルで見る
