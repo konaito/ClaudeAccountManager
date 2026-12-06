@@ -1022,8 +1022,38 @@ usage_of() {
 # Fable の2列は issue #41 で足した。前の版が書いた5列の控えは、Fable の週枠が分からないもの（- 0）として読む。
 USAGE_CACHE="$CAM_HOME/usage-cache"
 
+# 控えを API の代わりに返す時間（秒、issue #51）。cam auto と cam usage を続けて呼ぶとき（子のセッションを続けて
+# 立てるときなど）に、Keychain の読み出しと使用率 API の待ちを省く。CAM_USAGE_FRESH_SECONDS で変えられ、0 なら使わない。
+# 数字でない値は無視して既定の60秒にする（起動のたびに通る cam auto を、設定の書き間違いで止めないため）。
+# --refresh（CamBar）と、トークンを更新した後の取り直し（auto_refresh）は、控えを飛ばして API を呼ぶ。
+USAGE_FRESH_SECONDS=60
+if [[ "${CAM_USAGE_FRESH_SECONDS:-}" =~ ^[0-9]{1,9}$ ]]; then USAGE_FRESH_SECONDS=$((10#$CAM_USAGE_FRESH_SECONDS)); fi
+
+# usage_fresh_row <名前> <今>。控えを USAGE_FRESH_SECONDS 以内に取っていれば、usage_row の形の行を、状態 ok、
+# 値の時刻を控えを取った時刻、わけを fresh にして出し、0 を返す。使えなければ何も出さずに 1 を返す。
+# 控えは状態 ok のときだけ書くので、ここで読む控えはどれも API から取れた値。
+# 次の控えは使わない。どれも API を1回呼べば控えが書き直されるので、利用者は何もしなくてよい。
+# - 取った時刻が今より先（時計が戻った）。いつの値か分からないため
+# - 列の数が7でない、数でない欄がある（壊れた控え、前の版の5列の控え。5列は Fable の週枠が分からない）
+# - リセット時刻を過ぎた枠がある。100% の枠が戻った直後に、控えの値で「使えない」と出さないため
+# 書きかけの控えは読まない。usage_row は一時ファイル（.<名前>.XXXXXX）に書いてから mv で置き換えるので、
+# 読めるのは置き換える前か後の全体だけになる。
+usage_fresh_row() {
+    local name="$1" now="$2" five seven r5 r7 at fable rf extra
+    local num='^[0-9]+([.][0-9]+)?$' int='^(0|[1-9][0-9]{0,17})$'
+    (( USAGE_FRESH_SECONDS > 0 )) && [[ -f "$USAGE_CACHE/$name" ]] || return 1
+    read -r five seven r5 r7 at fable rf extra <"$USAGE_CACHE/$name" || return 1
+    [[ -z "$extra" && "$five" =~ $num && "$seven" =~ $num && ( "$fable" == - || "$fable" =~ $num )
+        && "$r5" =~ $int && "$r7" =~ $int && "$at" =~ $int && "$rf" =~ $int ]] || return 1
+    (( at <= now && now - at <= USAGE_FRESH_SECONDS )) || return 1
+    (( (r5 == 0 || r5 > now) && (r7 == 0 || r7 > now) && (rf == 0 || rf > now) )) || return 1
+    echo "$name ok $five $seven $r5 $r7 $at fresh $fable $rf"
+}
+
 # 1コマンドぶんの行「名前 状態 5h 7d 5hのリセット 7dのリセット 値の時刻 わけ Fable Fableのリセット」を出す。
 # わけが無いときは -。Fable の週枠が分からないときは「- 0」。
+# USAGE_FRESH_SECONDS 以内に取った控えがあれば、Keychain も API も読まずにその値を返す（usage_fresh_row。issue #51）。
+# このときは控えを書き直さない。書き直すと取った時刻が延び、API を呼ばないまま古い値を返し続けるため。
 # 取れたら控えを書き、取れなければ控えを状態 cached で出す。
 # トークンの期限切れも、控えがあれば cached で出す。起動すれば Claude Code がトークンを更新するので、
 # 新しい控えは cam auto で使ってよい。わけの欄に expired を残し、表示と --json に理由を出す。
@@ -1031,6 +1061,7 @@ USAGE_CACHE="$CAM_HOME/usage-cache"
 usage_row() {
     local name="$1" now st five seven r5 r7 why fable rf at tmp
     now=$(date +%s)
+    usage_fresh_row "$name" "$now" && return 0
     read -r st five seven r5 r7 why fable rf <<<"$(usage_of "$name")"
     why=${why:--}
     if [[ "$st" == ok ]]; then
@@ -1181,9 +1212,12 @@ reason_of() {
     esac
 }
 
+# 控えから返した行（usage_fresh_row）には何秒前の値かを付け、最後に取り直し方を1行出す（issue #51）。
+# 秒数は、控えを使うか決めたときと同じ時計（date +%s）で数える。
 print_usage_rows() {
-    local name st five seven r5 r7 at why fable rf note fnote now
+    local name st five seven r5 r7 at why fable rf note fnote now fnow fresh=0
     now=${CAM_TEST_NOW:-$(date +%s)}
+    fnow=$(date +%s)
     while read -r name st five seven r5 r7 at why fable rf; do
         [[ -n "$name" ]] || continue
         if [[ "$st" != ok && "$st" != cached ]]; then
@@ -1191,6 +1225,10 @@ print_usage_rows() {
             continue
         fi
         note=""
+        if [[ "$st" == ok && "$why" == fresh ]]; then
+            note="  ※ $(( fnow - at ))秒前に取った値"
+            fresh=1
+        fi
         if [[ "$st" == cached ]]; then
             if [[ "$why" == expired ]]; then
                 note="  ※ $(date -r "$at" '+%H:%M') 時点の値（$(reason_of "$st" "$name" "$why")）"
@@ -1206,12 +1244,17 @@ print_usage_rows() {
         printf '  %-10s 5h %5.1f%%（%s まで）  7d %5.1f%%（%s まで）%s%s\n' \
             "$name" "$five" "$(until_of "$r5" '%H:%M')" "$seven" "$(until_of "$r7" '%-m/%-d %H:%M')" "$fnote" "$note"
     done
+    if [[ $fresh == 1 ]]; then
+        echo "  ※ の「秒前に取った値」は、${USAGE_FRESH_SECONDS}秒以内に取った控えの値。取り直すなら CAM_USAGE_FRESH_SECONDS=0 cam usage"
+    fi
 }
 
 # メニューバーのアプリが読む JSON。
 # status は ok・cached・limited・notoken・error。as_of は値を取った時刻（epoch 秒）。
 # 使用率が取れず控えも無いコマンドは five_hour などが null になる。
 # seven_day_fable は Fable の週枠の使用率（issue #41）。分からないとき（Fable の週枠の無いプラン、前の版の控え）は null。
+# from_cache は、値を API から取らず控えから返したか（issue #51）。cached の行と、USAGE_FRESH_SECONDS 以内の控えを
+# 状態 ok で返した行（as_of は控えを取った時刻）で true。
 # reason は ok と cached では null。ただしトークンの期限切れの控え（cached）には期限切れの理由を入れる。
 # best は cam auto が選ぶコマンドで、選べないときは null。
 # choice は choose_of の結果（normal・fallback・none・unknown）。
@@ -1255,6 +1298,7 @@ usage_json() {
           | {name: $name, email: $email, status: $st,
              reason: (if $st == "ok" or ($st == "cached" and $why != "expired") then null else $reason end),
              as_of: ($at | at),
+             from_cache: ($st == "cached" or ($st == "ok" and $why == "fresh")),
              five_hour: ($five | num), seven_day: ($seven | num),
              five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at),
@@ -1282,7 +1326,8 @@ next_text() {
 # cam usage と cam usage --json は読むだけで、トークンは更新しない。
 # cam usage --json --refresh はメニューバーのアプリ（CamBar）用の入口（issue #32）。JSON を1行に1件ずつ出す。
 #   トークンの期限切れで値の分からないコマンド（auto_refresh_targets。cam auto が更新するのと同じ対象）が
-#   無ければ、1件だけ出して終わる。使用率の API は --json だけのときと同じ回数しか呼ばない。
+#   無ければ、1件だけ出して終わる。60秒以内の控え（USAGE_FRESH_SECONDS）は使わず、全コマンドの API を1回ずつ呼んで
+#   控えを書く（issue #51）。--json だけのときは、60秒以内の控えがあるコマンドの API を呼ばない。
 #   あれば、今の値を、refreshing に対象の名前を入れて先に1件出す（アプリは待たずに表示できる）。
 #   続けて auto_refresh で対象を1つずつ更新し、更新できたコマンドだけ取り直した値をもう1件出す。
 #   対象でないコマンドの API は呼び直さない。進み具合は auto_refresh が標準エラーに1行ずつ出す。
@@ -1299,6 +1344,8 @@ cmd_usage() {
         [[ $json == 1 ]] || die "--refresh は --json と一緒に使います（メニューバー用。手で更新するなら cam refresh）"
         # CAM_TEST_USAGE は使用率だけを差し替え、Keychain と claude は差し替えない。更新まで進むと本物に触るので断る
         [[ -z "${CAM_TEST_USAGE:-}" ]] || die "CAM_TEST_USAGE と --refresh は一緒に使えません"
+        # CamBar は5分ごとに今の値を取りに来るので、控えを飛ばして取り直す（issue #51）
+        USAGE_FRESH_SECONDS=0
     fi
     rows=$(collect_usage)
     # --json はメールにも .claude.json を使うので、モデルを決める前にまとめて読んでおく（issue #47）
@@ -1875,8 +1922,10 @@ token_valid() {
 # 取り直した行を、元の行と同じ並びで出す。進み具合は stderr に、コマンドごとに1行出す。
 # 走らせる前に行の前半を出し、終わったら refresh_one の結果を同じ行に続ける。
 # refresh_one が飛ばしたときと失敗したときも止めない。そのコマンドは元の行のまま選ぶ。
+# 取り直しは60秒以内の控えを使わない（issue #51）。対象は控えの使えないコマンドなので、ふつうは控えが無いが、
+# 更新の間にほかの cam が書いた控えより、更新したトークンで今取った値を使う。
 auto_refresh() {
-    local rows="$1" name line fresh=" "
+    local rows="$1" name line fresh=" " USAGE_FRESH_SECONDS=0
     while read -r name; do
         [[ -n "$name" ]] || continue
         printf 'cam: %s のトークンが期限切れなので更新します（cam refresh %s、1つ数秒）… ' "$name" "$name" >&2

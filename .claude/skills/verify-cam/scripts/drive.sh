@@ -16,7 +16,18 @@ envs=()
 while [[ $# -gt 0 && "$1" != -- ]]; do envs+=("$1"); shift; done
 [[ "${1:-}" == -- ]] || { echo "中断: -- の後に cam の引数を書く" >&2; exit 2; }
 shift
-OUT="${DRIVE_OUT:-$MAIN/artifacts/verify-cam/drive-$(/bin/date +%Y%m%d-%H%M%S)-$SC}"
+if [[ -n "${DRIVE_OUT:-}" ]]; then
+    OUT="$DRIVE_OUT"
+else
+    # 同じ秒に続けて走らせると名前が重なり、前の証拠を上書きするので、重なったら -2、-3 と番号を付ける
+    mkdir -p "$MAIN/artifacts/verify-cam"
+    OUT="$MAIN/artifacts/verify-cam/drive-$(/bin/date +%Y%m%d-%H%M%S)-$SC"
+    if ! mkdir "$OUT" 2>/dev/null; then
+        n=2
+        until mkdir "$OUT-$n" 2>/dev/null; do n=$((n + 1)); done
+        OUT="$OUT-$n"
+    fi
+fi
 FX=$(mktemp -d); trap 'rm -rf "$FX"' EXIT
 FX=$(cd "$FX" && pwd -P)
 . "$HERE/fixture.sh"

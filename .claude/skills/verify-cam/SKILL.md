@@ -21,6 +21,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
   - `managed`: `settings` に managed-settings を足したもの
   - `limit`: 全部が上限
   - `fallback`: 保護枠を使う候補しか無く、期限切れのコマンドがある（更新を試す）
+  - `fresh`: 60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
 
 ## Doctor
 
@@ -53,11 +54,13 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 .claude/skills/verify-cam/scripts/compare_old_new.sh [比べる版=origin/main] [証拠のディレクトリ]
 ```
 
+#51 で `cam usage --json` に `from_cache` を足したので、#51 より前の版と比べると、`--json` を含む4コマンド×7シーンの28組が標準出力だけ違う（`from_cache` の項目だけ）。`jq -c 'del(.accounts[]?.from_cache)'` で両方を読んで同じなら、挙動は変わっていない。`fresh` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
+
 機能ごとの手順は `features/README.md` にある。
 
 ## Evidence
 
-- 置き場は本体の checkout の `artifacts/`（gitignore 済み）。作業ツリーの中には置かない。既定は `~/Documents/cam/artifacts/verify-cam/drive-<時刻>-<シーン>/` と `.../compare-<時刻>/`
+- 置き場は本体の checkout の `artifacts/`（gitignore 済み）。作業ツリーの中には置かない。既定は `~/Documents/cam/artifacts/verify-cam/drive-<時刻>-<シーン>/`（同じ秒に続けて走らせたときは `-2`、`-3` が付く） と `.../compare-<時刻>/`
 - `drive.sh` は `command.txt`（走らせた cam の版、シーン、コマンド）、`stdout.txt`、`stderr.txt`、`exit_code.txt`、`home_files.txt`（走った後の偽の HOME）、`claude_calls.txt` を残す
 - `compare_old_new.sh` は組み合わせごとに `<シーン>.<コマンド>.{old,new}.{out,err,rc,home,calls}` と、差があったときの `diff.*`、全体の `summary.txt` を残す。差があれば終了コード 1
 - 判定は文言の雰囲気でなく、終了コード、`--json` の値（`jq` で `.best`、`.accounts[].status`、`.model`）、`cam auto:` の行、起動用コマンドが出す `launched <名前>`、書かれたファイルで見る
@@ -73,4 +76,5 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 - `scripts/drive.sh`: 1回走らせて証拠を残す
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
-- 回帰テストは `tests/*.sh`（14本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
+- 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
+- 回帰テストは `tests/*.sh`（15本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

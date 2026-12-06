@@ -11,6 +11,9 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"
 export CAM_TEST_KEYCHAIN="$tmp/keychain"
 export CAM_TEST_API="$tmp/api"
+# この試験は API の応答を書き換えて続けて呼ぶので、60秒以内の控えを API の代わりに返す仕組み（issue #51）を切る。
+# 控えの挙動は tests/usage_fresh_cache_test.sh で確かめる
+export CAM_USAGE_FRESH_SECONDS=0
 NOW=$(date +%s)
 FUTURE_MS=$(( (NOW + 3600) * 1000 ))
 R5=$(date -u -r $((NOW + 3600)) '+%Y-%m-%dT%H:%M:%S.000000+00:00')
