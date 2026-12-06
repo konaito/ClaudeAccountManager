@@ -54,6 +54,8 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 .claude/skills/verify-cam/scripts/compare_old_new.sh [比べる版=origin/main] [証拠のディレクトリ]
 ```
 
+#51 で `cam usage --json` に `from_cache` を足したので、#51 より前の版と比べると、`--json` を含む4コマンド×7シーンの28組が標準出力だけ違う（`from_cache` の項目だけ）。`jq -c 'del(.accounts[]?.from_cache)'` で両方を読んで同じなら、挙動は変わっていない。`fresh` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
+
 機能ごとの手順は `features/README.md` にある。
 
 ## Evidence

@@ -63,10 +63,12 @@ once() {  # once <cam> <種類>。測らずに1回走らせる（控えを書く
     esac
 }
 run() {  # run <cam> <種類>。控えを消して1回目を走らせ、2回目を測る。失敗したときは後ろに ERR を付ける
-    local s e err="" out best=-
+    local s e err="" out best=- c0
     rm -rf "$H/.cam/usage-cache"
     once "$1" "$2"
     : >"$tmp/apilog"
+    # CPU は2回目の前後の差にする（times は1回目の分も足した合計を出すため）
+    cpu_mark; c0=$(cpu_ms)
     s=$(now)
     case "$2" in
         json) out=$(HOME="$H" "$1" usage --json 2>"$tmp/err") || err=" ERR"
@@ -79,7 +81,7 @@ run() {  # run <cam> <種類>。控えを消して1回目を走らせ、2回目�
     e=$(now)
     [[ -n "$err" ]] && cat "$tmp/err" >&2
     cpu_mark
-    echo "$((e - s)) cpu=$(cpu_ms) api=$(wc -l <"$tmp/apilog" | tr -d ' ') best=${best:--}$err"
+    echo "$((e - s)) cpu=$(( $(cpu_ms) - c0 )) api=$(wc -l <"$tmp/apilog" | tr -d ' ') best=${best:--}$err"
 }
 for k in json auto; do run "$OLD" $k >/dev/null; run "$NEW" $k >/dev/null; done
 for ((i = 0; i < N; i++)); do
@@ -96,6 +98,23 @@ for k in json auto; do
         echo "$v $k 壁時計: $(awk -v v="$v" -v k="$k" '$1 == v && $2 == k {print $3}' "$tmp/out" | med_range)"
         echo "$v $k CPU: $(awk -v v="$v" -v k="$k" '$1 == v && $2 == k {sub("cpu=", "", $4); print $4}' "$tmp/out" | med_range)"
         echo "$v $k 2回目の API: $(awk -v v="$v" -v k="$k" '$1 == v && $2 == k {print $5}' "$tmp/out" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')"
+    done
+done
+# 負荷で変わらない数として、2回目で jq を起動した回数を数える（時間は測らない）
+mkdir -p "$tmp/countbin"
+printf '#!/bin/sh\necho x >>"%s/jq.count"\nexec "%s" "$@"\n' "$tmp" "$JQ" >"$tmp/countbin/jq"
+chmod +x "$tmp/countbin/jq"
+for k in json auto; do
+    for v in old new; do
+        [[ $v == old ]] && c="$OLD" || c="$NEW"
+        rm -rf "$H/.cam/usage-cache"
+        once "$c" $k
+        : >"$tmp/jq.count"
+        case $k in
+            json) HOME="$H" PATH="$tmp/countbin:$PATH" "$c" usage --json >/dev/null 2>&1 ;;
+            auto) HOME="$H" PATH="$tmp/countbin:$PATH" "$c" auto >/dev/null 2>&1 ;;
+        esac
+        echo "$v $k: 2回目に jq を $(wc -l <"$tmp/jq.count" | tr -d ' ')回起動"
     done
 done
 # 選んだコマンドが前の版と違えば失敗に数える
