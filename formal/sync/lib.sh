@@ -8,8 +8,9 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # 検査の対象の cam の sha256。並行する子が worktree の cam を書き換えたら、検査の対象が変わるので中断する
 # 00d59a1 の cam は a2ff1e98…5df0。main（ad51836、#47 と #63）を取り込んだ後の cam は 642d8dec…e6b4。PR #74 の後は 4b3530fc…64ca。
 # PR #74 の後の main に #72（#54 #55 #56 #60）を重ねた cam は 5e32292f…6c43。それに #50 の整理を重ねた cam（7381f8d）は e3b3eb4c…7877。
-# 今の値は、それに #77 の直し（解放の名前の変更と、sync_lock_stale の pid の読み直し）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=d92a9eed74056b082e0bf78981bef6e1c1b02d7479dae356e8d185f2cd04ee5d
+# それに #77 の直し（解放の名前の変更と、sync_lock_stale の pid の読み直し）を重ねた cam は d92a9eed…ee5d。
+# 今の値は、それに #51（PR #83、60秒以内の使用率の控え）と #82（台帳を jq なしで読む、sync_plan と trust のサブシェルを減らす）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
+CAM_SHA_EXPECTED=ffcf21d71cf67886cd4ac7fe8344a68f34234bf36d1fecc4c0ec675b355caca6
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

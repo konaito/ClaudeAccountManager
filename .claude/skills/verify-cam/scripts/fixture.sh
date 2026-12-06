@@ -86,8 +86,9 @@ pick() {  # pick <名前> <モデル>。/model の保存の控え
 #   limit     全部が上限（cam auto は起動せずに終わる）
 #   fallback  保護枠を使う候補しか無く、期限切れのコマンドがある（cam auto と --refresh が更新を試す）
 #   fresh     60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
+#   prefix_*  起動用コマンドの前段（cam trust と cam sync）のシーン（issue #82）。prefix_base の説明を見る
 scene() {
-    rm -rf "$HOME" "$FX/kc" "$FX/api" "$FX/work/.claude" "$FX/claude_calls" "$CAM_TEST_MANAGED_SETTINGS"
+    rm -rf "$HOME" "$FX/kc" "$FX/api" "$FX/work/.claude" "$FX/work/.git" "$FX/claude_calls" "$CAM_TEST_MANAGED_SETTINGS"
     mkdir -p "$HOME/.cam/bin" "$HOME/.cam/profiles" "$HOME/.claude/projects/p" "$FX/kc" "$FX/api"
     : >"$FX/ps"
     case "$1" in
@@ -151,6 +152,73 @@ scene() {
             cmd bb; login bb "$HOME/.cam/profiles/bb/.claude.json"; key bb 3600; api bb 200 40 40; cache bb 5 5 90
             cmd cc; login cc "$HOME/.cam/profiles/cc/.claude.json"; api cc 200 1 1; cache cc 30 30 10
             ;;
+        prefix_first) prefix_base ;;
+        prefix_adopt)
+            prefix_base
+            pj aa '"mcpServers":{"m1":{"command":"m1"},"p1":{"command":"p1"}},"theme":"light"'
+            ;;
+        prefix_ledger_space) scene prefix_adopt; printf '[ "m1" ]\n' >"$HOME/.cam/mcp-distributed.json" ;;
+        prefix_ledger_empty) scene prefix_adopt; : >"$HOME/.cam/mcp-distributed.json" ;;
+        prefix_ledger_odd)
+            scene prefix_adopt
+            printf '["m1","gone"]\n' >"$HOME/.cam/mcp-distributed.json"
+            pj bb '"mcpServers":{"m1":{"command":"m1"},"gone":{"command":"g"}}'
+            ;;
+        prefix_conflict)
+            prefix_base
+            pj aa '"theme":"light","mcpServers":{"m1":{"command":"m1"}}'
+            pj bb '"theme":"blue","mcpServers":{"m1":{"command":"m1"}}'
+            jq -cn --arg a "$HOME/.claude.json" --arg b "$HOME/.cam/profiles/aa/.claude.json" --arg c "$HOME/.cam/profiles/bb/.claude.json" \
+                '{files: [$a, $b, $c], top: {theme: "dark"}, lm: {}, gh: {"o/r": ["/r"]}}' >"$HOME/.cam/shared-config.json"
+            # 変更時刻の新しいほう（bb）の値が勝つ。シーンを作り直しても同じ順になるよう時刻を決める
+            touch -t 202612010000 "$HOME/.claude.json"
+            touch -t 202612010100 "$HOME/.cam/profiles/aa/.claude.json"
+            touch -t 202612010200 "$HOME/.cam/profiles/bb/.claude.json"
+            ;;
+        prefix_fresh) prefix_base; cmd cc ;;
+        prefix_badjson) prefix_base; printf '{"a":' >"$HOME/.cam/profiles/bb/.claude.json" ;;
+        prefix_lock)
+            # 生きている pid（この台本のシェル）が持つロック。cam sync は約5秒待ってから、ロック無しで写すだけにする
+            prefix_base
+            mkdir "$HOME/.cam/.sync.lock"; echo $$ >"$HOME/.cam/.sync.lock/pid"
+            ;;
+        prefix_trusted)
+            prefix_base
+            mkdir -p "$FX/work/.git"
+            local f
+            for f in "$HOME/.claude.json" "$HOME/.cam/profiles"/*/.claude.json; do
+                jq --arg w "$FX/work" '.projects[$w].hasTrustDialogAccepted = true' "$f" >"$f.t" && mv "$f.t" "$f"
+            done
+            ;;
+        prefix_model)
+            prefix_base
+            printf '{"permissions":{}}\n' >"$HOME/.claude/settings.json"
+            mkdir -p "$HOME/.claude/cache/model-catalog"
+            printf '%s\n' '{"document":{"surfaces":{"cc":{"model_selector_state":[{"id":"cc","selection_source":"global_default","model":"opus-x"}]}}}}' \
+                >"$HOME/.claude/cache/model-catalog/published-1.json"
+            ;;
+        prefix_upgrade)
+            # 前の版の形（2行目が cam の説明で、中身が今の形と違う）の起動用コマンド。upgrade_launchers が作り直す
+            prefix_base
+            printf '#!/bin/bash\n# cam: bb は ~/.cam/profiles/bb で起動する\n%s\n"$HOME/.cam/bin/cam" sync bb || :\n' "$MARK" >"$HOME/.cam/bin/bb"
+            ;;
         *) echo "中断: 知らないシーン: $1" >&2; exit 2 ;;
     esac
+}
+
+# prefix_base。--default の main と、プロファイルの aa・bb。大元に MCP の m1、テーマ、githubRepoPaths があり、
+# aa だけが /t/one を信頼済みにしている。台帳は cam の書く形の ["m1"]。共通の値の控え（shared-config.json）はまだ無い。
+# settings.json の model は本人が選んだ値（opus）。作業フォルダ（$FX/work）はどのファイルでも信頼済みでない
+prefix_base() {
+    cmd main default; cmd aa; cmd bb
+    printf '{"oauthAccount":{"emailAddress":"main@example.com"},"mcpServers":{"m1":{"command":"m1"}},"theme":"dark","githubRepoPaths":{"o/r":["/r"]},"projects":{"/r":{"allowedTools":[]}}}\n' \
+        >"$HOME/.claude.json"
+    pj aa '"projects":{"/t/one":{"hasTrustDialogAccepted":true}}'
+    pj bb '"mcpServers":{"m1":{"command":"m1"}}'
+    printf '["m1"]\n' >"$HOME/.cam/mcp-distributed.json"
+    printf '{"model":"opus"}\n' >"$HOME/.claude/settings.json"
+}
+# pj <名前> <oauthAccount の後ろに足す JSON の中身>。プロファイルの .claude.json を Claude Code と同じく2字下げで書く
+pj() {
+    printf '{"oauthAccount":{"emailAddress":"%s@example.com"},%s}' "$1" "$2" | jq . >"$HOME/.cam/profiles/$1/.claude.json"
 }
