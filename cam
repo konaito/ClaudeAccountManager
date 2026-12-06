@@ -282,8 +282,8 @@ sync_all_claude_json() {
     # 書き込みは if の条件の外で行う（条件の中では set -e が効かず、書き損じた一時ファイルで置き換えうる）
     local fresh=0
     [[ -f "$self/.claude.json" ]] || fresh=1
-    if plan=$(sync_plan "$got" "$got" "$fresh"); then
-        apply_sync_plan "$self" "$got" "$plan"
+    if sync_plan_v "$got" "$got" "$fresh"; then
+        apply_sync_plan "$self" "$got" "$PLAN"
     else
         # 読めないファイルがあるときは、前の版と同じく1つずつ読んで同期する
         if [[ $got == 1 ]]; then adopt_profile_mcp; fi
@@ -429,11 +429,33 @@ def model_plan:
           (global_default) as $g | if $g != null then {set: $g, from: ""} else null end
       else null end;'
 
+# 台帳（MCP_LEDGER）が cam の書く形（英数字と ._:@/+- だけの名前を並べた1行の配列）なら、jq を起動せずに
+# 中身を呼んだ側の ledger に入れて 0 を返す（issue #82）。この形では jq -c の出力が中身と同じになる。
+# ほかの形（空白、エスケープ、2つ以上の値、壊れたもの、NUL を含むもの）と読めないときは 1 を返し、前と同じく jq で読む。
+# read -d '' は NUL で止まって 0 を返すので、0 なら NUL を含むとみなす。末尾の改行は $(...) と同じく除く
+ledger_v() {
+    local raw="" c='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:@/+-' re
+    # 範囲（A-Z）はロケールによって ASCII の外にも当たりうるので、文字を並べて書く
+    re='^\[("['"$c"']*"(,"['"$c"']*")*)?\]$'
+    [[ -f "$MCP_LEDGER" ]] || return 1
+    { IFS= read -r -d '' raw <"$MCP_LEDGER"; } 2>/dev/null && return 1
+    raw="${raw%"${raw##*[!$'\n']}"}"
+    [[ "$raw" =~ $re ]] || return 1
+    ledger="$raw"
+}
+
 # SYNC_PLAN を走らせる。$1 が 1 なら取り込む MCP も求める（大元が無いときは求めない）。
 # $2 が 1 なら共通の値（/config の項目、ローカル MCP など）と settings.json の model も求める（ロックを取れたときだけ）。
 # $3 が 1 なら、起動するプロファイルの .claude.json がまだ無い（初めての起動）ので、書くファイルが無くても共通の値を出す。
 # 読めない .claude.json があれば失敗する。settings.json・カタログの控え・控えのファイルは文字列で渡し、読めなければ無いものとして扱う
+# sync_plan は計画を出力する。cam の中では、サブシェルを作らないよう sync_plan_v で PLAN に入れる（issue #82）。
+# PLAN は $(sync_plan ...) と同じ文字列（最後の改行を除いたもの）になる
+PLAN=""
 sync_plan() {
+    sync_plan_v "$@" || return 1
+    printf '%s\n' "$PLAN"
+}
+sync_plan_v() {
     local adopt="$1" share="${2:-0}" fresh="${3:-0}" ledger='[]' f mts="" cat=/dev/null sl=/dev/null st=/dev/null pin=/dev/null
     local -a files=()
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
@@ -442,7 +464,7 @@ sync_plan() {
     [[ ${#files[@]} -gt 0 ]] || return 1
     [[ -f "$MASTER_JSON" ]] || adopt=0
     if [[ $adopt == 1 ]]; then
-        ledger=$(jq -c 'if type == "array" then . else [] end' "$MCP_LEDGER" 2>/dev/null) || ledger='[]'
+        ledger_v || ledger=$(jq -c 'if type == "array" then . else [] end' "$MCP_LEDGER" 2>/dev/null) || ledger='[]'
     fi
     if [[ $share == 1 ]]; then
         # 公開カタログの控えは、いちばん新しいものを読む（published-floor.json は別の控えなので読まない）
@@ -466,7 +488,7 @@ sync_plan() {
         # 変更時刻（秒、小数あり）
         mts=$(stat -f '%Fm' "${files[@]}" 2>/dev/null) || return 1
     done
-    printf '%s\n' "$out"
+    PLAN="$out"
 }
 
 # sync_plan の結果どおりに書く。何も変わっていなければ、どのファイルも書かない。
@@ -479,11 +501,12 @@ apply_sync_plan() {
         if [[ "$add" != '{}' ]]; then
             if adopt_write_master "$add"; then
                 # 取り込んだ後の大元を読み直してから、配るものを決める
-                if ! plan=$(sync_plan 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)"); then
+                if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)"; then
                     write_ledger_from_master
                     sync_each_claude_json "$self"
                     return 0
                 fi
+                plan="$PLAN"
                 { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; IFS= read -r c; IFS= read -r sl; IFS= read -r model; } <<<"$plan"
             else
                 keys=""
@@ -755,7 +778,8 @@ trust_cwd() {
     [[ ${#files[@]} -gt 0 ]] || return 0
     local filter='select(type == "object" and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not)) | input_filename'
     local range_text
-    range_text=$(printf '%s\n' "${range[@]}"); range_text="${range_text%$'\n'}"
+    # サブシェルを作らないよう printf -v で作り、$(...) と同じく最後の改行を全部除く（issue #82）
+    printf -v range_text '%s\n' "${range[@]}"; range_text="${range_text%"${range_text##*[!$'\n']}"}"
     # ふだんは1回の jq で全ファイルを見る。読めないファイルがあると jq はそこで止まるので、1つずつ見直す
     if ! need=$(jq -r --arg r "$range_text" "$filter" "${files[@]}" 2>/dev/null); then
         need=""
