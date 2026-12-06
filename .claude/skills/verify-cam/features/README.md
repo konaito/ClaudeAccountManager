@@ -21,4 +21,4 @@ cam の利用者が触る入口ごとに、走らせ方と、動いた証拠に�
 - [cam usage --json](./usage-json.md): CamBar が5分ごとに読む JSON。`--refresh` で期限切れのトークンの更新も走らせる
 - [cam auto](./auto.md): 使用率とモデルからコマンドを選んで起動する
 - [cam list](./list.md): コマンドとログインしているメールの一覧
-- 起動用コマンドの前段（`cam trust`、`cam sync`）は、この地図にまだ無い。`tests/trust_on_launch_test.sh`、`tests/mcp_sync_test.sh`、`tests/share_all_test.sh`、`tests/sync_unchanged_test.sh`、`tests/sync_lock_test.sh`（同期のロックと書き込みの重なり）で確かめる
+- [起動用コマンドの前段](./prefix.md): `cam trust` と `cam sync <名前>`。信頼済みフォルダ、MCP、共通の値、settings.json の model をそろえ、前の版の起動用コマンドを作り直す

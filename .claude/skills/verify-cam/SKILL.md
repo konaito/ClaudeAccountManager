@@ -1,6 +1,6 @@
 ---
 name: verify-cam
-description: cam（Claude Account Manager の bash CLI）の cam usage、cam usage --json、cam auto、cam list を、偽の HOME・偽の Keychain・偽の使用率 API・偽の claude で走らせ、出力と終了コードと書いたファイルを証拠に残す台本。前の版との出力の突き合わせもできる。cam の挙動を変えた・速くした・確かめたいとき、PR を出す前に使う。
+description: cam（Claude Account Manager の bash CLI）の cam usage、cam usage --json、cam auto、cam list と、起動用コマンドの前段（cam trust、cam sync）を、偽の HOME・偽の Keychain・偽の使用率 API・偽の claude で走らせ、出力と終了コードと書いたファイルを証拠に残す台本。前の版との出力の突き合わせもできる。cam の挙動を変えた・速くした・確かめたいとき、PR を出す前に使う。
 ---
 
 # verify-cam
@@ -22,6 +22,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
   - `limit`: 全部が上限
   - `fallback`: 保護枠を使う候補しか無く、期限切れのコマンドがある（更新を試す）
   - `fresh`: 60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
+  - `prefix_*`（12個）: 起動用コマンドの前段のシーン。`prefix_first`（共通の値の控えが無い初回）、`prefix_adopt`（プロファイルにだけある MCP）、`prefix_ledger_space`・`prefix_ledger_empty`・`prefix_ledger_odd`（cam の書く形でない台帳、空の台帳、大元から消した名前）、`prefix_conflict`（共通の値が2つのファイルで別々に変わった）、`prefix_fresh`（`.claude.json` の無いプロファイル）、`prefix_badjson`、`prefix_lock`（ロックを別の cam が持つ）、`prefix_trusted`（作業フォルダが信頼済みの git の中）、`prefix_model`（settings.json に model が無い）、`prefix_upgrade`（前の版の起動用コマンド）。中身は `fixture.sh` の `prefix_base` と `scene`
 
 ## Doctor
 
@@ -48,13 +49,16 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 .claude/skills/verify-cam/scripts/drive.sh fallback -- auto
 ```
 
-前の版と出力を丸ごと突き合わせる。7つのシーンと13のコマンドの全部の組み合わせを、同じ偽の HOME と同じ時刻で、前の版と作業ツリーの cam で1回ずつ走らせる。標準出力、標準エラー、終了コード、走った後の偽の HOME のファイル（名前と sha1）、偽の claude の呼ばれ方を比べる。挙動を変えないはずの変更（速くする、整理する）の確かめに使う。負荷平均が高いと1組に1分近くかかる。
+前の版と出力を丸ごと突き合わせる。usage まわりの7つのシーンと13のコマンドの全部の組み合わせ（91組）と、prefix_* の12シーンと前段の3つのコマンド（`trust`、`sync aa`、両方を2回くり返す並び）の組み合わせ（36組）を、同じ偽の HOME と同じ時刻で、前の版と作業ツリーの cam で1回ずつ走らせる。標準出力、標準エラー、終了コード、走った後の偽の HOME のファイル（名前と sha1）、偽の claude の呼ばれ方を比べる。挙動を変えないはずの変更（速くする、整理する）の確かめに使う。負荷平均が高いと1組に1分近くかかる。
 
 ```bash
-.claude/skills/verify-cam/scripts/compare_old_new.sh [比べる版=origin/main] [証拠のディレクトリ]
+.claude/skills/verify-cam/scripts/compare_old_new.sh [比べる版=origin/main] [証拠のディレクトリ] [シーン,シーン...]
+.claude/skills/verify-cam/scripts/drive.sh prefix_adopt -- sync aa
 ```
 
 #51 で `cam usage --json` に `from_cache` を足したので、#51 より前の版と比べると、`--json` を含む4コマンド×7シーンの28組が標準出力だけ違う（`from_cache` の項目だけ）。`jq -c 'del(.accounts[]?.from_cache)'` で両方を読んで同じなら、挙動は変わっていない。`fresh` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
+
+コマンドの行に「 ; 」があると、同じ偽の HOME で順に走らせ、出力をつなげて比べる（終了コードは1行に1つ）。
 
 機能ごとの手順は `features/README.md` にある。
 
@@ -77,4 +81,4 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
 - 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
-- 回帰テストは `tests/*.sh`（15本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
+- 回帰テストは `tests/*.sh`（16本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
