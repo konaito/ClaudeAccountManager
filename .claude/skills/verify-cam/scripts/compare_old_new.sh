@@ -22,7 +22,9 @@ chmod +x "$FX/cam_old"
 NEW="$REPO/cam"
 cd "$FX/work" || exit 2
 
-SCENES=(mixed badjson settings settings_cwd managed limit fallback)
+SCENES=(mixed badjson settings settings_cwd managed limit fallback
+    prefix_first prefix_adopt prefix_ledger_space prefix_ledger_empty prefix_ledger_odd prefix_conflict prefix_fresh
+    prefix_badjson prefix_lock prefix_trusted prefix_model prefix_upgrade)
 if [[ -n "${3:-}" ]]; then IFS=, read -r -a SCENES <<<"$3"; fi
 # 1行に「環境変数の割り当て（無ければ -）|cam の引数」
 CMDS=(
@@ -40,17 +42,30 @@ CMDS=(
     "ANTHROPIC_DEFAULT_OPUS_MODEL=fable-x|usage --json"
     "ANTHROPIC_DEFAULT_MODEL=fable|auto --model default"
 )
+# prefix_* のシーンで走らせるもの（起動用コマンドの前段、issue #82）。「 ; 」で区切ると、同じ HOME で順に走らせる。
+# 3つ目は起動用コマンドと同じ並びを2回くり返し、2回目（何も変わっていない同期）も比べる
+PREFIX_CMDS=(
+    "-|trust"
+    "-|sync aa"
+    "-|trust ; sync aa ; trust ; sync aa ; sync bb"
+)
 
 # run <cam> <シーン> <コマンドの行> <出力先の接頭辞>
 run() {
-    local cam="$1" sc="$2" envs=${3%%|*} args=${3#*|} p="$4" f
+    local cam="$1" sc="$2" envs=${3%%|*} args=${3#*|} p="$4" f one rc
     local -a a e=()
-    read -r -a a <<<"$args"
     [[ "$envs" == - ]] || read -r -a e <<<"$envs"
     scene "$sc"
     guard
-    env ${e[@]+"${e[@]}"} "$cam" "${a[@]}" >"$p.out" 2>"$p.err" </dev/null
-    echo $? >"$p.rc"
+    : >"$p.out"; : >"$p.err"; : >"$p.rc"
+    while [[ -n "$args" ]]; do
+        one=${args%% ; *}
+        [[ "$one" == "$args" ]] && args="" || args=${args#* ; }
+        read -r -a a <<<"$one"
+        env ${e[@]+"${e[@]}"} "$cam" "${a[@]}" >>"$p.out" 2>>"$p.err" </dev/null
+        rc=$?
+        echo "$rc" >>"$p.rc"
+    done
     # 走った後の HOME。リンクは行き先、ファイルは中身の sha1
     (cd "$HOME" && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
         if [[ -L "$f" ]]; then echo "$f -> $(readlink "$f")"; else echo "$f $(shasum <"$f" | cut -c1-12)"; fi
@@ -61,9 +76,11 @@ run() {
 diffs=0 total=0
 : >"$OUT/summary.txt"
 for sc in "${SCENES[@]}"; do
-    for c in "${CMDS[@]}"; do
+    cmds=("${CMDS[@]}")
+    [[ "$sc" == prefix_* ]] && cmds=("${PREFIX_CMDS[@]}")
+    for c in "${cmds[@]}"; do
         total=$((total + 1))
-        id="$sc.$(tr ' =|' '__+' <<<"$c" | tr -d -- '-' )"
+        id="$sc.$(tr ' =|;' '__+_' <<<"$c" | tr -d -- '-' )"
         run "$FX/cam_old" "$sc" "$c" "$OUT/$id.old"
         run "$NEW" "$sc" "$c" "$OUT/$id.new"
         bad=""
@@ -73,7 +90,7 @@ for sc in "${SCENES[@]}"; do
         if [[ -n "$bad" ]]; then
             diffs=$((diffs + 1)); echo "DIFF $sc [$c]:$bad" | tee -a "$OUT/summary.txt"
         else
-            echo "same $sc [$c] rc=$(cat "$OUT/$id.new.rc") out=$(wc -l <"$OUT/$id.new.out" | tr -d ' ')行 err=$(wc -l <"$OUT/$id.new.err" | tr -d ' ')行" >>"$OUT/summary.txt"
+            echo "same $sc [$c] rc=$(tr '\n' ' ' <"$OUT/$id.new.rc" | sed 's/ $//') out=$(wc -l <"$OUT/$id.new.out" | tr -d ' ')行 err=$(wc -l <"$OUT/$id.new.err" | tr -d ' ')行" >>"$OUT/summary.txt"
         fi
     done
 done
