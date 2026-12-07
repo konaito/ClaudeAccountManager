@@ -34,6 +34,11 @@ echo called >>"$tmp/claude-called"
 echo '{"type":"result","subtype":"success","num_turns":0}'
 EOF
 chmod +x "$FAKE/claude"
+# cam auto は新しいセッションに --session-id と --name を足す（tests/auto_name_test.sh）。出力が決まるよう、
+# uuidgen を偽物にし、cam auto は決まったフォルダ（$tmp/w）で走らせる
+printf '#!/bin/sh\necho 00000000-0000-4000-8000-000000000000\n' >"$FAKE/uuidgen"
+chmod +x "$FAKE/uuidgen"
+mkdir -p "$tmp/w"
 
 guard() {
     local f
@@ -112,8 +117,9 @@ check "cam usage: 取り直し方を1行出す" "$(grep -c 'CAM_USAGE_FRESH_SECO
 check "cam usage: cam auto の行は控えの値で選ぶ" "$(grep '^cam auto: ' "$tmp/out")" "cam auto: aa"
 
 # 3. cam auto も控えから返し、API を呼ばずに起動する
-run auto
-check "cam auto: API を呼ばずに aa で起動する" "$(api_calls)|$(cat "$tmp/out")|$(rc)" "|launched aa |0"
+(cd "$tmp/w" && run auto)
+check "cam auto: API を呼ばずに aa で起動する" "$(api_calls)|$(cat "$tmp/out")|$(rc)" \
+    "|launched aa --session-id 00000000-0000-4000-8000-000000000000 --name w-00000000|0"
 
 # 4. --refresh は控えを飛ばして取り直し、取り直した値で控えを書く
 run usage --json --refresh

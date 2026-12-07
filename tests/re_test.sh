@@ -426,6 +426,28 @@ check "記録なし（hook なし）: 入れ方を出す" "$(err_has "cam re --i
 run_re
 check "記録なし（hook あり）: 入れ方は出さない" "$(rc) $(err_has "cam re --install-hook")" "1 0"
 
+# 22. cam auto が --session-id と --name を足して開いたセッションも、起動した時の権限の指定つきで再開する。
+# cam re は ps の引数を claude の直後から権限の指定が続く間だけ読むので、足す引数が権限の指定より前にあると権限が落ちる。
+# claude の引数は、この試験の中で cam auto を走らせ、偽の aa が受けた引数をそのまま使う
+printf '#!/bin/sh\necho 0A1B2C3D-0000-4000-8000-000000000000\n' >"$FAKE/uuidgen"
+chmod +x "$FAKE/uuidgen"
+auto_args() {  # auto_args <cam auto の引数...> : cam auto が起動用コマンドに渡した引数を1行で出す
+    setup
+    guard
+    (cd "$tmp/work" && "$CAM" auto "$@" 2>/dev/null) | head -1 | sed 's/^launched aa //'
+}
+auto_perm_case() {  # auto_perm_case <期待する権限の指定> <cam auto の引数...>
+    local want="$1" a; shift
+    a=$(auto_args "$@")
+    check "cam auto $* は名前を足す（${a}）" "$([[ "$a" == *"--name work-0a1b2c3d"* ]] && echo yes)" "yes"
+    perm_case "cam auto $* で開いたセッション" "claude $a" "$want --resume $S1"
+}
+auto_perm_case "--dangerously-skip-permissions" --dangerously-skip-permissions
+auto_perm_case "--permission-mode bypassPermissions" --permission-mode bypassPermissions
+auto_perm_case "--permission-mode=plan" --permission-mode=plan --model opus
+auto_perm_case "--allow-dangerously-skip-permissions --permission-mode acceptEdits" \
+    --allow-dangerously-skip-permissions --permission-mode acceptEdits "fix the bug"
+
 check "偽の claude は1回も呼ばれていない" "$([[ -e "$tmp/claude-called" ]] && echo called || echo none)" "none"
 
 exit $fail
