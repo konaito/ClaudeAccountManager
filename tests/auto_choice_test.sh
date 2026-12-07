@@ -44,6 +44,12 @@ mkdir -p "$CAM_TEST_KEYCHAIN" "$tmp/fakebin"
 printf '#!/bin/sh\n# cam-test-fake-claude\necho x >>"%s"\n' "$tmp/claude_calls" >"$tmp/fakebin/claude"
 chmod +x "$tmp/fakebin/claude"
 export PATH="$tmp/fakebin:$PATH"
+# cam auto は新しいセッションに --session-id と --name を足す（tests/auto_name_test.sh）。出力が決まるよう、
+# uuidgen を偽物にし、cam auto は決まったフォルダ（$tmp/w）で走らせる
+printf '#!/bin/sh\necho 00000000-0000-4000-8000-000000000000\n' >"$tmp/fakebin/uuidgen"
+chmod +x "$tmp/fakebin/uuidgen"
+mkdir -p "$tmp/w"
+N="--session-id 00000000-0000-4000-8000-000000000000 --name w-00000000"
 setup_bin() {  # setup_bin <--default のコマンド（無ければ -）> <名前...>
     local def="$1" n; shift
     rm -rf "$HOME"
@@ -64,7 +70,7 @@ expect_auto() {  # expect_auto <説明> <今の時刻> <期待する起動先> <
         [[ -x "$f" ]] && grep -qx "$MARK" "$f" || { echo "中断: 偽物ではないコマンドがある: $f"; exit 2; }
     done
     printf '%s\n' "$@" >"$tmp/rows"
-    got=$(CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$now "$CAM" auto ${args[@]+"${args[@]}"} 2>"$tmp/err"; echo "exit=$?")
+    got=$(cd "$tmp/w" && CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$now "$CAM" auto ${args[@]+"${args[@]}"} 2>"$tmp/err"; echo "exit=$?")
     got=${got//$'\n'/ }
     if [[ "$got" == "$want" ]]; then echo "ok   $desc"; else echo "FAIL $desc"; echo "     want: $want"; echo "     got:  $got"; fail=1; fi
 }
@@ -75,7 +81,7 @@ expect_auto() {  # expect_auto <説明> <今の時刻> <期待する起動先> <
 # coo と同じ時刻の控えで 7d 45%（01:52 の値）と仮置きした。
 T0130=1795797000        # 2026-11-28 01:30 JST
 setup_bin - agent ceo coo cto shared
-expect_auto "判定できないとき上限のアカウントを選ばない（1:30 の実例）" $T0130 "ceo exit=0" \
+expect_auto "判定できないとき上限のアカウントを選ばない（1:30 の実例）" $T0130 "ceo $N exit=0" \
     "agent ok 100.0 81.0 1795798740 1796180340 $T0130" \
     "ceo cached 0.0 45.0 0 1796126340 1795717353 expired" \
     "coo cached 0.0 49.0 0 1796021940 1795717353 expired" \
@@ -84,31 +90,31 @@ expect_auto "判定できないとき上限のアカウントを選ばない（1
 
 # 値の分からないコマンドの中では、控えの5時間枠のリセット時刻を過ぎたものを先に選ぶ
 setup_bin - agent ceo coo
-expect_auto "判定できないとき5時間枠が戻った控えのコマンドを先に選ぶ" $T0130 "coo exit=0" \
+expect_auto "判定できないとき5時間枠が戻った控えのコマンドを先に選ぶ" $T0130 "coo $N exit=0" \
     "agent ok 100.0 81.0 1795798740 1796180340 $T0130" \
     "ceo notoken - - 0 0 0" \
     "coo cached 0.0 49.0 0 1796021940 1795717353 expired"
 
 # 5時間以内の控えで上限のコマンドも、値が分かるものとして外す
 setup_bin - agent ceo
-expect_auto "判定できないとき新しい控えで上限のコマンドも選ばない" $T0130 "ceo exit=0" \
+expect_auto "判定できないとき新しい控えで上限のコマンドも選ばない" $T0130 "ceo $N exit=0" \
     "agent cached 100.0 81.0 1795798740 1796180340 $((T0130 - 600))" \
     "ceo notoken - - 0 0 0"
 
 # 古い控えでも7日枠が 100% のコマンドは後にする（7日枠は5時間では戻らない）
 setup_bin - agent ceo coo
-expect_auto "判定できないとき古い控えで7日枠が上限のコマンドは後にする" $T0130 "coo exit=0" \
+expect_auto "判定できないとき古い控えで7日枠が上限のコマンドは後にする" $T0130 "coo $N exit=0" \
     "agent ok 100.0 81.0 1795798740 1796180340 $T0130" \
     "ceo cached 0.0 100.0 0 1796126340 1795717353 expired" \
     "coo cached 0.0 49.0 0 1796021940 1795717353 expired"
 
 # 変わらない場面: 値の分かるコマンドが無いときは、これまでどおり --default、無ければ最初のコマンド
 setup_bin ceo agent ceo
-expect_auto "判定できないとき控えが無ければ --default のコマンド" $T0130 "ceo exit=0" \
+expect_auto "判定できないとき控えが無ければ --default のコマンド" $T0130 "ceo $N exit=0" \
     "agent notoken - - 0 0 0" \
     "ceo limited - - 0 0 0"
 setup_bin - agent ceo
-expect_auto "判定できないとき控えが無ければ最初のコマンド" $T0130 "agent exit=0" \
+expect_auto "判定できないとき控えが無ければ最初のコマンド" $T0130 "agent $N exit=0" \
     "agent notoken - - 0 0 0" \
     "ceo limited - - 0 0 0"
 
@@ -155,16 +161,16 @@ else
 fi
 
 # --model で Fable 以外を指定したときは、Fable の週枠を見ない
-ARGS="--model sonnet" expect_auto "--model sonnet なら Fable の週枠を見ない" $T2332 "ceo --model sonnet exit=0" \
+ARGS="--model sonnet" expect_auto "--model sonnet なら Fable の週枠を見ない" $T2332 "ceo $N --model sonnet exit=0" \
     "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
     "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
-ARGS="--model=claude-opus-5-5" expect_auto "--model=<Fable 以外> でも Fable の週枠を見ない" $T2332 "ceo --model=claude-opus-5-5 exit=0" \
+ARGS="--model=claude-opus-5-5" expect_auto "--model=<Fable 以外> でも Fable の週枠を見ない" $T2332 "ceo $N --model=claude-opus-5-5 exit=0" \
     "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
     "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
-ARGS="--model claude-fable-5-2" expect_auto "--model で Fable を指定したら Fable の週枠を見る" $T2332 "cto --model claude-fable-5-2 exit=0" \
+ARGS="--model claude-fable-5-2" expect_auto "--model で Fable を指定したら Fable の週枠を見る" $T2332 "cto $N --model claude-fable-5-2 exit=0" \
     "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
     "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
-ARGS="--model default" expect_auto "--model default で /model の保存の控えが無ければ Fable の週枠を見る" $T2332 "cto --model default exit=0" \
+ARGS="--model default" expect_auto "--model default で /model の保存の控えが無ければ Fable の週枠を見る" $T2332 "cto $N --model default exit=0" \
     "ceo ok 10.0 10.0 1796234999 $R7 $T2332 - 100.0 $R7" \
     "cto ok 50.0 50.0 1796234999 $R7 $T2332 - 20.0 $R7"
 ARGS="-p --model" expect_auto "--model の値が無ければ Fable の週枠を見る" $T2332 "cto -p --model exit=0" \
@@ -173,7 +179,7 @@ ARGS="-p --model" expect_auto "--model の値が無ければ Fable の週枠を�
 
 # 判定できないとき、古い控えで Fable の週枠が 100% のコマンドは後にする
 setup_bin - agent ceo coo
-expect_auto "判定できないとき古い控えで Fable の週枠が上限のコマンドは後にする" $T0130 "coo exit=0" \
+expect_auto "判定できないとき古い控えで Fable の週枠が上限のコマンドは後にする" $T0130 "coo $N exit=0" \
     "agent ok 100.0 81.0 1795798740 1796180340 $T0130" \
     "ceo cached 0.0 10.0 0 1796126340 1795717353 expired 100.0 1796126340" \
     "coo cached 0.0 49.0 0 1796021940 1795717353 expired 30.0 1796021940"

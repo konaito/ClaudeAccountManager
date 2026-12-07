@@ -16,6 +16,10 @@ MARK='# cam-test-fake-launcher'
 mkdir -p "$tmp/fakebin" "$tmp/work"
 printf '#!/bin/sh\n# cam-test-fake-claude\necho x >>"%s"\n' "$tmp/claude_calls" >"$tmp/fakebin/claude"
 chmod +x "$tmp/fakebin/claude"
+# cam auto は新しいセッションに --session-id と --name を足す（tests/auto_name_test.sh）。出力が決まるよう uuidgen を偽物にする
+printf '#!/bin/sh\necho 00000000-0000-4000-8000-000000000000\n' >"$tmp/fakebin/uuidgen"
+chmod +x "$tmp/fakebin/uuidgen"
+N="--session-id 00000000-0000-4000-8000-000000000000 --name work-00000000"
 export PATH="$tmp/fakebin:$PATH"
 cd "$tmp/work" || exit 2
 
@@ -73,52 +77,52 @@ usage() {
 # 1. settings.json の model が opus なら Fable の週枠を見ないので、Fable 100% の ceo も選べる
 setup ceo cto
 user_model ceo opus; user_model cto opus
-check "settings.json が opus なら Fable 100% のコマンドも選ぶ" "$(auto)" "ceo exit=0"
+check "settings.json が opus なら Fable 100% のコマンドも選ぶ" "$(auto)" "ceo $N exit=0"
 check "cam auto がモデルと出所を1行出す" "$(grep -c '^cam: モデル: opus（settings.json）' "$tmp/err")" "1"
 check "cam usage も opus なら Fable 100% のコマンドを選ぶ" "$(usage | grep '^cam auto:')" "cam auto: ceo"
 check "cam usage がモデルと出所を1行出す" "$(usage | grep -c '^モデル: opus（settings.json）。Fable の週枠は見ない')" "1"
 
 # 2. settings.json の model が fable なら Fable の週枠を見て、Fable 100% の ceo を外す
 user_model ceo fable; user_model cto fable
-check "settings.json が fable なら Fable 100% のコマンドを外す" "$(auto)" "cto exit=0"
+check "settings.json が fable なら Fable 100% のコマンドを外す" "$(auto)" "cto $N exit=0"
 check "cam usage も fable なら外す" "$(usage | grep '^cam auto:')" "cam auto: cto"
 
 # 3. 決まらないとき（settings に model が無く、/model の保存の控えも無い）は今までどおり Fable の週枠を見る
 setup ceo cto
-check "モデルが決まらなければ Fable の週枠を見る" "$(auto)" "cto exit=0"
+check "モデルが決まらなければ Fable の週枠を見る" "$(auto)" "cto $N exit=0"
 check "決まらないときもそう出す" "$(usage | grep -c '^モデル: 決まらない（/model の保存の控えが無い）。Fable の週枠も見る')" "1"
 
 # 4. /model の保存（アカウントごと）。ceo は Opus を保存、cto は Fable を保存
 setup ceo cto
 pick ceo claude-opus-5-5; pick cto claude-fable-5-2
-check "/model で Opus を保存したアカウントは Fable の週枠を見ない" "$(auto)" "ceo exit=0"
+check "/model で Opus を保存したアカウントは Fable の週枠を見ない" "$(auto)" "ceo $N exit=0"
 check "アカウントごとにモデルが違えば並べて出す" \
     "$(usage | grep '^モデル:')" \
     "モデル: ceo は claude-opus-5-5（/model の保存）、cto は claude-fable-5-2（/model の保存）。Fable の週枠を見るのは cto"
 pick ceo claude-fable-5-2
-check "/model で Fable を保存したアカウントは Fable の週枠を見る" "$(auto)" "cto exit=0"
+check "/model で Fable を保存したアカウントは Fable の週枠を見る" "$(auto)" "cto $N exit=0"
 # 選んだのがサーバーの既定（global_default）なら、/model の保存は無く Claude Code の既定で動く
 pick ceo claude-opus-5-5 global_default
-check "保存が無ければ Claude Code の既定（Fable ではない）" "$(auto)" "ceo exit=0"
+check "保存が無ければ Claude Code の既定（Fable ではない）" "$(auto)" "ceo $N exit=0"
 check "Claude Code の既定と出す" "$(grep -c '^cam: モデル: default（Claude Code の既定）' "$tmp/err")" "1"
 
 # 5. 優先順。settings.json の model は /model の保存より先、--model と ANTHROPIC_MODEL はそれより先
 setup ceo cto
 pick ceo claude-fable-5-2; pick cto claude-fable-5-2
 user_model ceo opus; user_model cto opus
-check "settings.json の model は /model の保存より先" "$(auto)" "ceo exit=0"
+check "settings.json の model は /model の保存より先" "$(auto)" "ceo $N exit=0"
 mkdir -p "$tmp/work/.claude"
 printf '{"model":"fable"}\n' >"$tmp/work/.claude/settings.json"
-check "フォルダの .claude/settings.json はユーザーの settings.json より先" "$(auto)" "cto exit=0"
+check "フォルダの .claude/settings.json はユーザーの settings.json より先" "$(auto)" "cto $N exit=0"
 printf '{"model":"opus"}\n' >"$tmp/work/.claude/settings.local.json"
-check ".claude/settings.local.json は .claude/settings.json より先" "$(auto)" "ceo exit=0"
-check "ANTHROPIC_MODEL は settings より先" "$(ANTHROPIC_MODEL=claude-fable-5-2 auto)" "cto exit=0"
-check "--model は ANTHROPIC_MODEL より先" "$(ANTHROPIC_MODEL=claude-fable-5-2 auto --model opus)" "ceo --model opus exit=0"
+check ".claude/settings.local.json は .claude/settings.json より先" "$(auto)" "ceo $N exit=0"
+check "ANTHROPIC_MODEL は settings より先" "$(ANTHROPIC_MODEL=claude-fable-5-2 auto)" "cto $N exit=0"
+check "--model は ANTHROPIC_MODEL より先" "$(ANTHROPIC_MODEL=claude-fable-5-2 auto --model opus)" "ceo $N --model opus exit=0"
 rm -rf "$tmp/work/.claude"
 # --model default は settings を飛ばして /model の保存から見る
-check "--model default は /model の保存を見る" "$(auto --model default)" "cto --model default exit=0"
+check "--model default は /model の保存を見る" "$(auto --model default)" "cto $N --model default exit=0"
 # --agent は、エージェントの定義の model が先に効くので決めない
-check "--agent があれば決めない" "$(auto --agent foo)" "cto --agent foo exit=0"
+check "--agent があれば決めない" "$(auto --agent foo)" "cto $N --agent foo exit=0"
 
 # 6. --resume は、会話の最後の応答のモデルに戻る（--model と ANTHROPIC_MODEL が無いとき）
 setup ceo cto
@@ -181,7 +185,7 @@ check "循環しない読み替えは前と同じ（opus → sonnet、sonnet は
 check "循環しない読み替えは前と同じ（opus → sonnet → fable なので見る）" \
     "$(alias_watch ANTHROPIC_DEFAULT_OPUS_MODEL=sonnet ANTHROPIC_DEFAULT_SONNET_MODEL=claude-fable-5-2)" "true rc=0"
 got=$(ANTHROPIC_DEFAULT_OPUS_MODEL=opus CAM_TEST_USAGE="$tmp/rows" CAM_TEST_NOW=$T2332 in10 "$CAM" auto 2>"$tmp/err"; echo "exit=$?")
-check "cam auto も ANTHROPIC_DEFAULT_OPUS_MODEL=opus で終わり、Fable の週枠を見て cto を選ぶ" "${got//$'\n'/ }" "cto exit=0"
+check "cam auto も ANTHROPIC_DEFAULT_OPUS_MODEL=opus で終わり、Fable の週枠を見て cto を選ぶ" "${got//$'\n'/ }" "cto $N exit=0"
 
 [[ ! -e "$tmp/claude_calls" ]] || { echo "FAIL claude を走らせた"; fail=1; }
 exit $fail

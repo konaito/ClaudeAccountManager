@@ -4,13 +4,15 @@
 #   $FX/home      偽の HOME（シーンごとに作り直す）
 #   $FX/kc        Keychain の代わり（CAM_TEST_KEYCHAIN）。コマンド名ごとに claudeAiOauth の JSON
 #   $FX/api       使用率の API の代わり（CAM_TEST_API）。コマンド名ごとに「本文、改行、HTTP の状態コード」
-#   $FX/fakebin   PATH の先頭に置く偽物（claude と date）
+#   $FX/fakebin   PATH の先頭に置く偽物（claude、date、uuidgen）
 #   $FX/work      cam を走らせる作業フォルダ（.claude/settings.json を置くシーンがある）
 # 時刻は FIXED_NOW に固定する。偽の date は「date +%s」だけを FIXED_NOW にし、ほかは /bin/date に渡す。
+# 偽の uuidgen は FIXED_UUID を出す。cam auto が新しいセッションに足す --session-id と --name の値を決めるため。
 
 FIXED_NOW=1796221920   # 2026-12-02 23:32 JST
 MARK="# cam-verify-fake-launcher"
 ORG=d14a3821-0000-4000-8000-000000000000
+FIXED_UUID=4F1B2C3D-0000-4000-8000-000000000000   # cam は小文字にして使う
 
 fx_init() {
     local tmproot
@@ -21,7 +23,8 @@ fx_init() {
         "$FX" "'{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":0}'" >"$FX/fakebin/claude"
     printf '#!/bin/sh\n# cam-verify-fake-date\nif [ "$#" = 1 ] && [ "$1" = +%%s ]; then echo %s; else exec /bin/date "$@"; fi\n' \
         "$FIXED_NOW" >"$FX/fakebin/date"
-    chmod +x "$FX/fakebin/claude" "$FX/fakebin/date"
+    printf '#!/bin/sh\n# cam-verify-fake-uuidgen\necho %s\n' "$FIXED_UUID" >"$FX/fakebin/uuidgen"
+    chmod +x "$FX/fakebin/claude" "$FX/fakebin/date" "$FX/fakebin/uuidgen"
     export PATH="$FX/fakebin:$PATH" TZ=Asia/Tokyo
     export CAM_TEST_KEYCHAIN="$FX/kc" CAM_TEST_API="$FX/api" CAM_TEST_PS="$FX/ps" CAM_TEST_NOW=$FIXED_NOW
     export CAM_TEST_MANAGED_SETTINGS="$FX/managed-settings.json"
@@ -30,12 +33,13 @@ fx_init() {
     export HOME="$FX/home"
 }
 
-# guard。HOME が一時ディレクトリで、~/.cam/bin の起動用コマンドが全部偽物で、claude と date が偽物を指すことを確かめる
+# guard。HOME が一時ディレクトリで、~/.cam/bin の起動用コマンドが全部偽物で、claude と date と uuidgen が偽物を指すことを確かめる
 guard() {
     local f
     case "$HOME" in "$FX"/*) ;; *) echo "中断: HOME が一時ディレクトリではない: $HOME" >&2; exit 2 ;; esac
     [[ "$(command -v claude)" == "$FX/fakebin/claude" ]] || { echo "中断: claude が偽物を指していない" >&2; exit 2; }
     [[ "$(command -v date)" == "$FX/fakebin/date" ]] || { echo "中断: date が偽物を指していない" >&2; exit 2; }
+    [[ "$(command -v uuidgen)" == "$FX/fakebin/uuidgen" ]] || { echo "中断: uuidgen が偽物を指していない" >&2; exit 2; }
     for f in "$HOME/.cam/bin"/*; do
         grep -qx "$MARK" "$f" || { echo "中断: 偽物ではない起動用コマンドがある: $f" >&2; exit 2; }
     done

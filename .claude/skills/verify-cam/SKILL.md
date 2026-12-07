@@ -12,7 +12,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
 常駐するものは無い。走らせるたびに、`scripts/fixture.sh` の `scene` が偽の HOME を作り直す。
 
 - 要るもの: `bash`（macOS の 3.2 で動く）、`jq`、`perl`、`shasum`、`git`。`command -v jq` で確かめる
-- 差し替え: `CAM_TEST_KEYCHAIN`（Keychain）、`CAM_TEST_API`（使用率の API）、`CAM_TEST_PS`（動いている claude の一覧）、`CAM_TEST_MANAGED_SETTINGS`、`CAM_TEST_NOW`。PATH の先頭に偽の `claude` と偽の `date`（`date +%s` だけを 1796221920 に固定）を置く
+- 差し替え: `CAM_TEST_KEYCHAIN`（Keychain）、`CAM_TEST_API`（使用率の API）、`CAM_TEST_PS`（動いている claude の一覧）、`CAM_TEST_MANAGED_SETTINGS`、`CAM_TEST_NOW`。PATH の先頭に偽の `claude`、偽の `date`（`date +%s` だけを 1796221920 に固定）、偽の `uuidgen`（`4F1B2C3D-0000-4000-8000-000000000000` を出す）を置く
 - シーン（`scripts/fixture.sh` の `scene`）
   - `mixed`: 小数の使用率、limited（429）、notoken、expired（控えあり・なし）、cached、error、5時間より古い控え、`--default` のコマンド（`main`）
   - `badjson`: 壊れた・空の・無い・値が2つある `.claude.json`、メールが文字列でないもの、組織の既定モデル、配列の `~/.claude.json`
@@ -36,7 +36,7 @@ git rev-parse --short HEAD; git diff --stat -- cam
 readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これで試したりしない
 ```
 
-`scripts/fixture.sh` の `guard` は、HOME が一時ディレクトリで、`~/.cam/bin` の起動用コマンドが全部偽物で、`claude` と `date` が偽物を指すことを、毎回走らせる前に確かめる。違えば終了コード 2 で止まる。
+`scripts/fixture.sh` の `guard` は、HOME が一時ディレクトリで、`~/.cam/bin` の起動用コマンドが全部偽物で、`claude` と `date` と `uuidgen` が偽物を指すことを、毎回走らせる前に確かめる。違えば終了コード 2 で止まる。
 
 ## Drive
 
@@ -55,6 +55,8 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 .claude/skills/verify-cam/scripts/compare_old_new.sh [比べる版=origin/main] [証拠のディレクトリ] [シーン,シーン...]
 .claude/skills/verify-cam/scripts/drive.sh prefix_adopt -- sync aa
 ```
+
+cam auto が新しいセッションに `--session-id` と `--name` を足すようにしたので、それより前の版と比べると、`auto` と `auto --model …` の組は標準出力の `launched <名前>` の直後に `--session-id 4f1b2c3d-0000-4000-8000-000000000000 --name work-4f1b2c3d` が入るだけ違い、標準エラーに `cam: セッションの名前: work-4f1b2c3d` の1行が増える。`auto --resume` の組は同じになる。
 
 #51 で `cam usage --json` に `from_cache` を足したので、#51 より前の版と比べると、`--json` を含む4コマンド×7シーンの28組が標準出力だけ違う（`from_cache` の項目だけ）。`jq -c 'del(.accounts[]?.from_cache)'` で両方を読んで同じなら、挙動は変わっていない。`fresh` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
 
@@ -81,4 +83,4 @@ readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これ
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
 - 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
-- 回帰テストは `tests/*.sh`（16本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
+- 回帰テストは `tests/*.sh`（17本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

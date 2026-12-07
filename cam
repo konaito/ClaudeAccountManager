@@ -1771,7 +1771,44 @@ cmd_auto() {
             print_usage_rows <<<"$rows" >&2 ;;
     esac
     echo "cam: モデル: $(model_text "$models" "$best")" >&2
-    exec "$BIN/$best" "$@"
+    session_args "$@"
+    [[ ${#SESSION_ARGS[@]} -eq 0 ]] || echo "cam: セッションの名前: ${SESSION_ARGS[3]}" >&2
+    exec "$BIN/$best" ${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"} "$@"
+}
+
+# ---- 新しいセッションの名前（cam auto） ----
+# 名前を渡さないと、Claude Code はセッションに <フォルダ名>-<16進2桁> を付ける。同じフォルダで開いたセッションの名前が
+# 重なり、名前で親を探す Specter の子が親を取り違えた。cam auto は、新しく始める対話のセッションに
+# --session-id <UUID> --name <フォルダ名>-<UUID の先頭8桁> を足す。
+# session_args [claude の引数...]。足す引数を配列 SESSION_ARGS に入れる。足さないときは空にする。
+# Specter の子は改行を含む引数で起動するので、$(…) の出力でなく配列で返す。
+# 次のどれかがあれば足さない（迷うものは足さない側に入れた）。
+#   名前、再開、セッション ID の指定（--name、-n、--resume、-r、--continue、-c、--session-id、--fork-session）。
+#     cam re は --resume を付けて cmd_auto を呼ぶので、ここで外れる。Specter の子は --name と --session-id で外れる
+#   1回きりの実行（-p、--print）と、対話のセッションをこの端末で始めない指定（-h、-v、--from-pr、--teleport、--cloud、
+#     --desktop、--bg、--remote-control、--no-session-persistence）
+#   サブコマンドの語と同じ引数。位置は問わない（alias の `cam auto --dangerously-skip-permissions doctor` も外す）。
+#     一覧は claude 2.1.337 の claude --help の Commands
+# uuidgen が無い、失敗した、UUID の形でない値を出したときも足さない。
+# 名前のフォルダ名は specter の safeName と同じ形にする。英数字・.・_・- 以外の続きを1つの - にし、端の - を落とし、
+# 60字で切る。空なら session にする。
+session_args() {
+    SESSION_ARGS=()
+    local a id base
+    for a in "$@"; do
+        case "$a" in
+            --name | --name=* | -n | --resume | --resume=* | -r | --continue | -c | --session-id | --session-id=* | --fork-session) return 0 ;;
+            -p | --print | -h | --help | -v | --version | --from-pr | --from-pr=* | --teleport | --teleport=* | --cloud | --cloud=*) return 0 ;;
+            --desktop | --bg | --background | --remote-control | --remote-control=* | --no-session-persistence) return 0 ;;
+            accept-program | agents | attach | auth | auto-mode | doctor | gateway | import | install | logs | mcp) return 0 ;;
+            plugin | plugins | purge | respawn | rm | setup-token | stop | kill | ultrareview | update | upgrade) return 0 ;;
+        esac
+    done
+    id=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]') || return 0
+    [[ "$id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 0
+    base=$(printf '%s\n' "${PWD##*/}" | LC_ALL=C sed -E 's/[^A-Za-z0-9._-]+/-/g; s/^-+//; s/-+$//')
+    base=${base:0:60}
+    SESSION_ARGS=(--session-id "$id" --name "${base:-session}-${id:0:8}")
 }
 
 # ---- cam refresh（issue #23） ----
