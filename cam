@@ -1773,7 +1773,7 @@ cmd_auto() {
     echo "cam: モデル: $(model_text "$models" "$best")" >&2
     session_args "$@"
     [[ ${#SESSION_ARGS[@]} -eq 0 ]] || echo "cam: セッションの名前: ${SESSION_ARGS[3]}" >&2
-    exec "$BIN/$best" ${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"} "$@"
+    exec "$BIN/$best" "${@:1:SESSION_AT}" ${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"} "${@:SESSION_AT+1}"
 }
 
 # ---- 新しいセッションの名前（cam auto） ----
@@ -1792,9 +1792,26 @@ cmd_auto() {
 # uuidgen が無い、失敗した、UUID の形でない値を出したときも足さない。
 # 名前のフォルダ名は specter の safeName と同じ形にする。英数字・.・_・- 以外の続きを1つの - にし、端の - を落とし、
 # 60字で切る。空なら session にする。
+# 足す位置は、引数の頭に続く権限の指定（--dangerously-skip-permissions、--allow-dangerously-skip-permissions、
+# --permission-mode <値>、--permission-mode=<値>）の後ろ。その数を SESSION_AT に入れる。cam re は claude の ps の引数を
+# 頭から権限の指定が続く間だけ読む（perm_of_args）ので、前に足すと再開するときに権限の指定が落ちる。
 session_args() {
     SESSION_ARGS=()
+    SESSION_AT=0
     local a id base
+    local -a v=("$@")
+    while ((SESSION_AT < ${#v[@]})); do
+        case "${v[SESSION_AT]}" in
+            --dangerously-skip-permissions | --allow-dangerously-skip-permissions) SESSION_AT=$((SESSION_AT + 1)) ;;
+            --permission-mode)
+                [[ "${v[SESSION_AT + 1]:-}" =~ ^($RE_MODES)$ ]] || break
+                SESSION_AT=$((SESSION_AT + 2)) ;;
+            --permission-mode=*)
+                [[ "${v[SESSION_AT]#--permission-mode=}" =~ ^($RE_MODES)$ ]] || break
+                SESSION_AT=$((SESSION_AT + 1)) ;;
+            *) break ;;
+        esac
+    done
     for a in "$@"; do
         case "$a" in
             --name | --name=* | -n | --resume | --resume=* | -r | --continue | -c | --session-id | --session-id=* | --fork-session) return 0 ;;

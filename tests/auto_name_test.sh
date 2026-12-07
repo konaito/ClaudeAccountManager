@@ -46,12 +46,16 @@ run() {
 check() {  # check <説明> <期待する値>
     if [[ "$got" == "$2" ]]; then echo "ok   $1"; else echo "FAIL $1"; echo "     want: $2"; echo "     got:  $got"; fail=1; fi
 }
-# adds <説明> <フォルダ> <期待する名前> <cam auto の引数...> : 引数の前に --session-id と --name が足される
+# adds <説明> <フォルダ> <期待する名前> <cam auto の引数...> : 引数の前に --session-id と --name が足される。
+# AT に数を入れると、頭からその数の引数の後ろに足される（権限の指定の後ろ。cam re が権限の指定を読めるように）
 adds() {
-    local desc="$1" dir="$2" name="$3" a want; shift 3
+    local desc="$1" dir="$2" name="$3" a want="" i=0; shift 3
     run "$dir" "$@"
-    want="<--session-id><$U><--name><$name>"
-    for a; do want+="<$a>"; done
+    for a; do
+        ((i == ${AT:-0})) && want+="<--session-id><$U><--name><$name>"
+        want+="<$a>"; i=$((i + 1))
+    done
+    ((i > ${AT:-0})) || want+="<--session-id><$U><--name><$name>"
     check "$desc" "$want"
 }
 # keeps <説明> <cam auto の引数...> : 何も足さず、受けた引数をそのまま渡す
@@ -66,7 +70,12 @@ W="$tmp/work"
 
 # ---- 足す ----
 adds "引数なし" "$W" "work-abcdef12"
-adds "alias c の形（--dangerously-skip-permissions）" "$W" "work-abcdef12" --dangerously-skip-permissions
+AT=1 adds "alias c の形（--dangerously-skip-permissions）は権限の指定の後ろに足す" "$W" "work-abcdef12" --dangerously-skip-permissions
+AT=3 adds "頭に続く権限の指定の後ろに足す" "$W" "work-abcdef12" \
+    --allow-dangerously-skip-permissions --permission-mode bypassPermissions --model opus "hello"
+AT=1 adds "--permission-mode=<値> の後ろに足す" "$W" "work-abcdef12" --permission-mode=plan "hello"
+adds "知らない値の --permission-mode の前に足す" "$W" "work-abcdef12" --permission-mode bogus --dangerously-skip-permissions
+adds "ほかのオプションの後ろの権限の指定は動かさない" "$W" "work-abcdef12" --model opus --dangerously-skip-permissions
 adds "最初の文に空白がある" "$W" "work-abcdef12" "hello world"
 adds "--model だけ" "$W" "work-abcdef12" --model opus
 adds "最初の文に - で始まらない語（名前に似た文）" "$W" "work-abcdef12" "rename the session"
