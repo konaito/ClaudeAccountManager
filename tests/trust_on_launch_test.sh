@@ -145,7 +145,8 @@ chmod +x "$B/cto"
 # 前の版の起動用コマンドで起動すると、その中の cam sync が自分自身を作り直す。それでも最後まで動いて claude を起動する
 launch "$W/plain" cto
 [[ -f "$tmp/launched" ]] && ok "作り直されている最中の起動用コマンドも claude を起動する" || ng "作り直されている最中の起動用コマンドも claude を起動する"
-grep -q ' trust' "$B/cto" && ok "前の版の起動用コマンドを cam sync で作り直す" || ng "前の版の起動用コマンドを cam sync で作り直す"
+# 今の形は cam sync <名前> --trust の1回の呼び出し（issue #84）
+grep -q 'sync "cto" --trust' "$B/cto" && ok "前の版の起動用コマンドを cam sync で作り直す" || ng "前の版の起動用コマンドを cam sync で作り直す"
 [[ -x "$B/cto" ]] && ok "作り直した起動用コマンドは実行できる" || ng "作り直した起動用コマンドは実行できる"
 git_init "$W/repo4"
 launch "$W/repo4" cto
@@ -155,5 +156,21 @@ check "作り直した起動用コマンドで信頼済みになる" "$(trusted 
 printf '#!/bin/bash\n# 手で書いたもの\nexec claude "$@"\n' >"$B/ceo"
 "$CAM" sync ceo >/dev/null 2>&1
 grep -q '手で書いたもの' "$B/ceo" && ok "cam が作ったものでない起動用コマンドは作り直さない" || ng "cam が作ったものでない起動用コマンドは作り直さない"
+
+# 13. 起動用コマンドの前段は cam を1回だけ呼び、何も変わっていない起動では jq を1回だけ起動する（issue #84）
+"$CAM" sync ceo >/dev/null 2>&1   # 12 で手で書いた ceo を作り直さないので、cto で確かめる
+[[ "$(grep -c '"/cam" \|/cam" ' "$B/cto")" == 1 ]] && ok "起動用コマンドは cam を1回だけ呼ぶ" || ng "起動用コマンドは cam を1回だけ呼ぶ（$(grep -c '/cam" ' "$B/cto") 回）"
+git_init "$W/repo5"
+launch "$W/repo5" cto   # 1回目で信頼と同期を書き終える
+mkdir -p "$tmp/countbin"
+printf '#!/bin/sh\necho x >>"%s/jq.count"\nexec "%s" "$@"\n' "$tmp" "$(command -v jq)" >"$tmp/countbin/jq"
+chmod +x "$tmp/countbin/jq"
+: >"$tmp/jq.count"
+before=$(sums)
+(cd "$W/repo5" && PATH="$tmp/countbin:$PATH" "$B/cto") >"$tmp/out" 2>&1
+n=$(wc -l <"$tmp/jq.count" | tr -d ' ')
+[[ "$n" == 1 ]] && ok "何も変わっていない起動では jq を1回だけ起動する" || ng "何も変わっていない起動では jq を1回だけ起動する（${n} 回）"
+[[ "$(sums)" == "$before" ]] && ok "何も変わっていない起動では .claude.json を書かない" || ng "何も変わっていない起動では .claude.json を書かない"
+[[ -f "$tmp/launched" ]] && ok "jq を数える起動でも claude を起動する" || ng "jq を数える起動でも claude を起動する"
 
 exit $fail

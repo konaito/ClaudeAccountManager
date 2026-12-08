@@ -38,6 +38,13 @@ SHARED_CONFIG_KEYS='["autoUpdates","theme","verbose","preferredNotifChannel","ed
 "defaultToAgentsView","prStatusFooterEnabled","remoteControlAtStartup","autoUploadSessions",
 "autoAddRemoteControlDaemonWorker","workflowSizeGuideline"]'
 
+# 起動用コマンドの cam sync <名前> --trust（issue #84）で、cam trust と同じ判定をする jq の関数。
+# $r は Claude Code が信頼を探す範囲（TRUST_RANGE、改行区切り）。オブジェクトの .claude.json で、範囲のどこも
+# 信頼済みでなければ true（trust_cwd の filter と同じ判定）
+TRUST_DEFS='
+def trust_needed($r): type == "object"
+    and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not);'
+
 # 共通の値 $c（SYNC_PLAN が求める）を .claude.json に当てる jq の関数。変える必要のある所だけを書き換える。
 #   top: /config の項目。null は「既定（ファイルに無い）」なので消す
 #   lm:  projects[パス].mcpServers。null は消す。中身は順序によらず比べる
@@ -286,6 +293,7 @@ sync_all_claude_json() {
         apply_sync_plan "$self" "$got" "$PLAN"
     else
         # 読めないファイルがあるときは、前の版と同じく1つずつ読んで同期する
+        trust_separately
         if [[ $got == 1 ]]; then adopt_profile_mcp; fi
         sync_each_claude_json "$self"
     fi
@@ -322,7 +330,11 @@ SYNC_PLAN='
      reduce $ps[] as $p ({}; . + ($p.v | (.mcpServers // {})
          | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))))
    else {} end) as $add
-| ([$all[].v | [.projects // {} | to_entries[] | select(.value.hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t
+| ([$all[].v | [.projects // {} | to_entries[] | select(.value.hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t0
+# cam sync <名前> --trust（issue #84）のときは、cam trust が書くファイル（範囲 $tr のどこも信頼済みでないもの）を $tn に出す。
+# 前の版の起動用コマンドは cam trust の後に cam sync を呼んだので、cam trust がどれかに書けば、書く先 $tk は信頼済みフォルダの和に入った
+| (if $tk == "" then [] else [$all[] | select(.v | trust_needed($tr)) | .f] end) as $tn
+| (if ($tn | length) > 0 then ($t0 + [$tk] | unique) else $t0 end) as $t
 | ($m | tojson) as $mj
 | (if $share == 1 then share_plan($all) else null end) as $sh
 | (if $share == 1 then model_plan else null end) as $mo
@@ -342,7 +354,9 @@ SYNC_PLAN='
               or any($t[]; $c.projects[.].hasTrustDialogAccepted != true)
               or ($sh != null and ($sh.need | index($f)) != null))
         end) | .f),
-  ($ms[] | select(.f as $f | $sh != null and (.v | type) == "object" and ($sh.need | index($f)) != null) | .f)'
+  # 大元は、共通の値を書くときと、cam trust の書き込みが要るとき（$tn）に出す
+  ($ms[] | select(.f as $f | (.v | type) == "object"
+      and (($sh != null and ($sh.need | index($f)) != null) or ($tn | index($f)) != null)) | .f)'
 
 # 共通の値を決める（issue #45）。$all は全部の .claude.json（大元が先頭）。$mts は各ファイルの変更時刻（同じ順、改行区切り）。
 # 控え（SHARE_LEDGER）にある前の同期の値と比べて、控えにあるファイルのうち値が変わったものを「変えたもの」とみなし、
@@ -483,7 +497,8 @@ sync_plan_v() {
         out=$(jq -n -r --arg master "$MASTER_JSON" --argjson adopt "$adopt" --argjson l "$ledger" --argjson n "${#files[@]}" \
             --argjson share "$share" --argjson fresh "$fresh" --argjson keys "$SHARED_CONFIG_KEYS" --arg mts "$mts" \
             --rawfile ledger "$sl" --rawfile settings "$st" --rawfile catalog "$cat" --rawfile pin "$pin" \
-            "$SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" "${files[@]}" </dev/null 2>/dev/null) || return 1
+            --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" \
+            "$TRUST_DEFS $SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" "${files[@]}" </dev/null 2>/dev/null) || return 1
         [[ $'\n'"$out"$'\n' == *$'\n'mtimes$'\n'* && -z "$mts" ]] || break
         # 変更時刻（秒、小数あり）
         mts=$(stat -f '%Fm' "${files[@]}" 2>/dev/null) || return 1
@@ -502,6 +517,7 @@ apply_sync_plan() {
             if adopt_write_master "$add"; then
                 # 取り込んだ後の大元を読み直してから、配るものを決める
                 if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)"; then
+                    trust_separately
                     write_ledger_from_master
                     sync_each_claude_json "$self"
                     return 0
@@ -535,9 +551,10 @@ apply_sync_plan() {
     for pj in ${need[@]+"${need[@]}"}; do
         [[ "${pj%/*}" != "$self" && "$pj" != "$MASTER_JSON" ]] && sync_claude_json "${pj%/*}" "$mcp" "$trusted" "$c"
     done
-    # 大元（~/.claude.json）には共通の値だけを書く。MCP と信頼済みフォルダは今までどおり書かない
+    # 大元（~/.claude.json）には共通の値と、cam sync <名前> --trust の起動したフォルダの信頼だけを書く（sync_claude_json）。
+    # 集めた信頼済みフォルダと MCP は今までどおり書かない
     for pj in ${need[@]+"${need[@]}"}; do
-        [[ "$pj" == "$MASTER_JSON" && "$c" != null ]] && sync_claude_json "$HOME" null '[]' "$c"
+        [[ "$pj" == "$MASTER_JSON" && ( "$c" != null || -n "$TRUST_KEY" ) ]] && sync_claude_json "$HOME" null '[]' "$c"
     done
     # 控えは、書くファイルが無いときも、前と違えば書く（初回に全部がそろっていたときなど）。同じなら計画に出てこない
     # 重なりで共通の値を当てられなかったファイルがあれば、控えは前のままにする（sync_claude_json）
@@ -698,8 +715,12 @@ sync_claude_json() {
         else
             had=0 raw="" cur='{}'
         fi
-        new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" "$SHARE_DEFS"'
+        # cam sync <名前> --trust（issue #84）では、前の版の起動用コマンドの cam trust と同じく、前からあるファイルで
+        # 範囲のどこも信頼済みでなければ、先に書く先の信頼を足す。そのあと集めた信頼済みフォルダを当てるので、projects の並びも前の版と同じになる
+        new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" \
+            --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" --argjson had "$had" "$TRUST_DEFS $SHARE_DEFS"'
             ($l | try fromjson catch [] | if type == "array" then . else [] end) as $l
+            | (if $tk != "" and $had == 1 and trust_needed($tr) then .projects[$tk].hasTrustDialogAccepted = true else . end)
             | (if $m == null then .
                else .mcpServers = ((.mcpServers // {} | if type == "object" then . else {} end
                    | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))) + $m) end)
@@ -806,6 +827,30 @@ trust_cwd() {
     return 0
 }
 
+# cam sync <名前> --trust（issue #84）で、1回の読み込みにまとめられないとき（読めない .claude.json がある、取り込んだ後に
+# 読み直せない）は、前の版の起動用コマンドと同じく cam trust の書き込みを別に済ませ、その後は前と同じく1つずつ同期する
+trust_separately() {
+    [[ -n "$TRUST_KEY" ]] || return 0
+    TRUST_KEY="" TRUST_RANGE=""
+    trust_cwd
+}
+
+# cam sync <名前> [--trust]。--trust はプロファイルの起動用コマンドが付ける（issue #84）。前の版の起動用コマンドは
+# cam trust と cam sync <名前> を別のプロセスで呼び、それぞれ全部の .claude.json を jq で読んでいた。--trust では、
+# 起動したフォルダの信頼を同期の計画（SYNC_PLAN）に入れ、1回の読み込みで両方を決める。書いた結果は前の版の2回の呼び出しと同じ。
+# --trust は名前の後に置く。前の版の cam は2つ目の引数を見ないので、cam を前の版に戻しても同期は動き、起動用コマンドも前の形に戻る
+cmd_sync() {
+    local name="${1:-}"
+    [[ -n "$name" ]] || die "使い方: cam sync <名前> [--trust]"
+    TRUST_KEY="" TRUST_RANGE=""
+    if [[ "${2:-}" == --trust ]]; then
+        # プロファイルが無ければ、前の版の起動用コマンドと同じく信頼だけを書いてから止まる
+        [[ -d "$PROFILES/$name" ]] || { trust_cwd; die "プロファイルがありません: $name"; }
+        trust_range_v || true
+    fi
+    sync_profile "$name"
+}
+
 # 1つのファイルで、フォルダを信頼済みにする。読んでから置き換えるまでの間に書き換わっていたら、読み直してやり直す（issue #56）
 trust_write() {
     local f="$1" key="$2" raw text try rc
@@ -834,8 +879,7 @@ launcher_text_v() {
     else
         printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.cam/profiles/$name で起動する" \
-            "\"$BIN/cam\" trust || true" \
-            "\"$BIN/cam\" sync \"$name\" || true" \
+            "\"$BIN/cam\" sync \"$name\" --trust || true" \
             "CLAUDE_CONFIG_DIR=\"$PROFILES/$name\" exec claude \"\$@\""
     fi
 }
@@ -2345,7 +2389,7 @@ case "${1:-}" in
     auto) shift; cmd_auto "$@" ;;
     usage) shift; cmd_usage "$@" ;;
     list|ls) cmd_list ;;
-    sync) shift; [[ -n "${1:-}" ]] || die "使い方: cam sync <名前>"; sync_profile "$1" ;;
+    sync) shift; cmd_sync "$@" ;;
     trust) trust_cwd ;;
     remove|rm) shift; cmd_remove "$@" ;;
     *) cat <<EOF
@@ -2363,7 +2407,8 @@ cam: Claude Code をアカウントごとのコマンドで起動する
                             （--json --refresh はメニューバー用。期限切れで値の分からないコマンドを更新して出す）
   cam refresh [名前...]     期限切れのトークンを Claude Code 本体に更新させる
                             （名前を省くと、期限切れか期限5分以内のコマンドを全部）
-  cam sync <名前>           共有リンクと MCP を同期（起動時に自動で行う）
+  cam sync <名前> [--trust] 共有リンクと MCP を同期（起動時に自動で行う）
+                            （--trust を付けると、cam trust も同じ読み込みで行う。起動用コマンドが使う）
   cam trust                 今のフォルダを全アカウントで信頼済みにする（起動時に自動で行う）
   cam remove <名前>         コマンドとプロファイルを消す
 EOF

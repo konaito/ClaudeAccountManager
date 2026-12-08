@@ -1,6 +1,6 @@
 # 起動用コマンドの前段（cam trust と cam sync）
 
-起動用コマンド（`~/.cam/bin/<名前>`）は、claude を起動する前に `cam trust` と `cam sync <名前>` を順に呼ぶ（`--default` のコマンドは `cam trust` だけ）。`cam trust` は起動したフォルダを全部の `.claude.json` で信頼済みにする。`cam sync` は共有リンクを張り直し、MCP・信頼済みフォルダ・共通の値・settings.json の model を全プロファイルと `~/.claude.json` でそろえ、前の版の起動用コマンドを作り直す。どちらも、何も変わっていなければ何も書かず、何も言わない。
+起動用コマンド（`~/.cam/bin/<名前>`）は、claude を起動する前に `cam sync <名前> --trust` を1回呼ぶ（`--default` のコマンドは `cam trust` だけ）。#84 より前の版は `cam trust` と `cam sync <名前>` を順に呼んでいた。`--trust` は `cam trust` と同じ書き込みを、同期と同じ1回の読み込みで行う。`cam trust` は起動したフォルダを全部の `.claude.json` で信頼済みにする。`cam sync` は共有リンクを張り直し、MCP・信頼済みフォルダ・共通の値・settings.json の model を全プロファイルと `~/.claude.json` でそろえ、前の版の起動用コマンドを作り直す。どちらも、何も変わっていなければ何も書かず、何も言わない。
 
 ## Sub-features
 
@@ -17,7 +17,7 @@
 ## How to get to it (user POV)
 
 - 起動用コマンド（`ceo` など）を打つと、claude の起動の前に自動で走る
-- 手で `cam trust`、`cam sync <名前>` を打っても走る
+- 手で `cam trust`、`cam sync <名前>`、`cam sync <名前> --trust` を打っても走る
 
 ## Driving it with drive.sh
 
@@ -29,7 +29,7 @@ Preconditions:
 - **信頼済みにする.** `scripts/drive.sh prefix_first -- trust` を走らせる。終了コード 0、標準出力も標準エラーも空。drive.sh の `home_files.txt` は名前だけなので、中身が変わったことは compare の `<シーン>.+trust.{old,new}.home`（名前と sha1）で見る。`prefix_trusted` の `trust` と sha1 が違えば書いている
 - **取り込む.** `scripts/drive.sh prefix_adopt -- sync aa` を走らせる。標準エラーに `プロファイルで足された MCP を ~/.claude.json に取り込みました: p1`。台帳は `["m1","p1"]`
 - **ロックを取れない.** `scripts/drive.sh prefix_lock -- sync aa` は約5秒かかり、終了コード 0。共通の値（theme）はプロファイルに写らない
-- **前の版との突き合わせ.** `scripts/compare_old_new.sh origin/main <証拠のディレクトリ> prefix_first,prefix_adopt,...` で、prefix_* の12シーンを `trust`、`sync aa`、`trust ; sync aa ; trust ; sync aa ; sync bb`（2回目は何も変わっていない同期）の3通りで比べる。速くする変更の確かめに使う
+- **前の版との突き合わせ.** `scripts/compare_old_new.sh origin/main <証拠のディレクトリ> prefix_first,prefix_adopt,...` で、prefix_* の12シーンを `trust`、`sync aa`、`trust ; sync aa ; trust ; sync aa ; sync bb`（2回目は何も変わっていない同期）と、前の版の前段（`trust + sync aa`）と作業ツリーの前段（`sync aa --trust`）の組2つの、5通りで比べる。速くする変更の確かめに使う。#84 より前の版と比べると、`prefix_upgrade` は作り直した起動用コマンドの文面（`.cam/bin/bb` の sha1）だけが違う
 - **Proof.** 終了コード、標準エラーの文、`home_files.txt`（ファイルの名前）、compare の `.home`（名前と sha1）。台帳と控えは `.cam/mcp-distributed.json`、`.cam/shared-config.json`、`.cam/model-pin`
 
 ## Gotchas
