@@ -2,7 +2,7 @@
 # S12 の再現（プロファイルの .claude.json）: cam sync cto が ceo の .claude.json を書き換える間（sync_claude_json が
 # ファイルを読んでから mv で置き換えるまで）に、ceo で動いている Claude Code が同じファイルへ書くと、その書き込みは消える。
 # 重なりは、sync_claude_json の chmod（一時ファイル）の前で cam を待たせ、その間に Claude Code の役のハーネスが書いて決め打ちにする。
-# 消えた値が、その後のふつうの cam sync で戻るかも見る。README 76行の既知の制限の範囲を確かめる。
+# 消えた値が、その後のふつうの cam sync で戻るかも見る。README の「共通にする `.claude.json` の項目」の節で「MCP の同期では大元が勝つので、こうして古い値に戻ったファイルは次の同期で直ります」と書く既知の制限の範囲を確かめる。
 # 終了コード: 1 = 再現した（Claude Code の役が書いた値が消えた）、0 = 再現しない、2 = 中断
 source "$(cd "$(dirname "$0")/../tla/gate" && pwd)/lib.sh"
 source "$(cd "$(dirname "$0")/../tla/gate" && pwd)/s12.sh"

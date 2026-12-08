@@ -77,7 +77,7 @@
 | R1 | 期限の5分前より前は claude を走らせない | refresh_one 1441行 | 安全 | 有界検査 | 有界検査（6383/6480通り。formal/runtime/RESULT.md） |
 | R2 | 期限の前に、同じ設定ディレクトリの claude が動いていれば走らせない | refresh_one 1464〜1470行、issue #37 | 安全 | 有界検査 | 有界検査（6383/6480通り。formal/runtime/RESULT.md） |
 | R3 | ロック（.oauth_refresh.lock、<dir>.lock）があれば走らせない | refresh_one 1474行 | 安全 | 有界検査 | 有界検査（6383/6480通り。formal/runtime/RESULT.md） |
-| R4 | 同じコマンドの claude は10分に1回まで | refresh_one 1449〜1453・1490行 | 排他 | 有界検査、TLA+ | 逐次は有界検査（6383/6480通り。formal/runtime/RESULT.md）。並行は反例（README 280行の既知の制限。issue にしない） |
+| R4 | 同じコマンドの claude は10分に1回まで | refresh_one 1449〜1453・1490行 | 排他 | 有界検査、TLA+ | 逐次は有界検査（6383/6480通り。formal/runtime/RESULT.md）。並行は反例（README の「cam auto での更新」の節に書いた既知の制限。issue にしない） |
 | R5 | refresh token の期限切れか期限不明なら走らせない | refresh_one 1445行 | 安全 | 有界検査 | 有界検査（6383/6480通り。formal/runtime/RESULT.md） |
 | R6 | claude は空の一時フォルダで、セッションから継いだ変数を消して走らせる | refresh_one 1495〜1509行 | 安全 | 有界検査 | 有界検査（6383/6480通り。formal/runtime/RESULT.md） |
 
@@ -85,7 +85,7 @@
 
 | ID | 不変条件 | 根拠 | 種類 | 道具 | 判定 |
 |---|---|---|---|---|---|
-| S1 | ロックを取れた同期の後、ログイン済みの全プロファイルの mcpServers は大元と同じ | sync_all_claude_json、README 8行〜 | 収束 | 有界検査 | 有界検査（1715通り） |
+| S1 | ロックを取れた同期の後、ログイン済みの全プロファイルの mcpServers は大元と同じ | sync_all_claude_json、README の「何が分かれて何が共通か」の節 | 収束 | 有界検査 | 有界検査（1715通り） |
 | S2 | プロファイルで足した MCP（大元にも台帳にも無い名前）は消えない | SYNC_PLAN 311〜314行、sync_claude_json の mcpServers の写し方（#72 の後）、adopt_profile_mcp、tests/mcp_sync_test.sh 2 | 保存 | 有界検査、再現 | ロックを取れたときは有界検査（1715通り）。取れないときは反例（#54）だったが、#72 で直った（再現 S2-lockless-mcp-loss が 0） |
 | S3 | 大元から消した MCP（台帳にある名前）は大元に戻ってこない | SYNC_PLAN 258行 | 安全 | 有界検査 | 有界検査（1715通り） |
 | S4 | 信頼済みのフォルダは減らず、同期の後は全ログイン済みプロファイルに全部の和が入る | SYNC_PLAN 260行、sync_claude_json 591行 | 保存、収束 | 有界検査 | 有界検査（294通り、全生成で4250通り） |
@@ -94,9 +94,9 @@
 | S7 | ロックを取れた同期の後、大元と全プロファイルで共通の項目（/config の項目、ローカル MCP、githubRepoPaths、外部 include の承認）がそろう | SHARE_PLAN、issue #45 | 収束 | 有界検査 | 正しい形の入力は有界検査（2106通り）。githubRepoPaths か projects がオブジェクトでないと反例（#64） |
 | S8 | 1つのファイルだけで変えた共通の項目は、そのファイルの値が全部に写る（前の値に戻されない） | SHARE_PLAN 283〜286行 | 保存 | 有界検査 | 有界検査（top・lm・gh の生成） |
 | S9 | 同期は、管理しない値（oauthAccount など、共通の項目・MCP・信頼済みフォルダ以外）を変えない | sync_claude_json、apply_share | 保存 | 有界検査 | 有界検査（4250通り） |
-| S10 | 同期のロック（~/.cam/.sync.lock）は、同時に2つの cam が持たない | sync_all_claude_json と sync_lock_stale・sync_lock_clear_stale・sync_lock_release（205〜289行）、README 46行 | 排他 | TLA+、再現 | 一部が反例。#55 は #72 で、#77（解放の途中で1分を超えて止まると、ほかの cam が消して取り直せた）は pid を入れたまま名前を変えてから消す形にして直した。同じ PR で、TLC で見つかった「pid を読んでから kill -0 までに持ち主が手放して終わり、別の cam が取り直したロックを消す」穴も、kill -0 の後に pid を読み直す形にして直した。TLC（Lock.tla、#76 で今の作りに書き直した）では、cam 3つ・どの行でも止まる・残りから始める範囲（449,005 状態）と、cam 4つで消す役の中では止まらない範囲（27,490,544 状態）で通る。どちらも前提「mkdir から1分以内に pid を書く」「.sync.break を1分以内に手放す」つき（外すと反例）。cam 4つで、消す役の中で止まった cam の .sync.break が残っていると破れる（#79、本物の cam での再現は未作成）。再現4本（S10-stale、S10-holdover、S10-release-window、S11）は直した cam で10回とも 0、打ち切りなし。S10-release-window は 7381f8d の cam で10回とも 1。読み直しの穴は合図で止められない組み込みの間なので、tests/sync_lock_test.sh の8で kill を差し替えて確かめた（7381f8d の cam で落ちる） |
+| S10 | 同期のロック（~/.cam/.sync.lock）は、同時に2つの cam が持たない | sync_all_claude_json と sync_lock_stale・sync_lock_clear_stale・sync_lock_release（205〜289行）、README の「何が分かれて何が共通か」の節の「同期は `~/.cam/.sync.lock` で1つずつにします」の段落 | 排他 | TLA+、再現 | 一部が反例。#55 は #72 で、#77（解放の途中で1分を超えて止まると、ほかの cam が消して取り直せた）は pid を入れたまま名前を変えてから消す形にして直した。同じ PR で、TLC で見つかった「pid を読んでから kill -0 までに持ち主が手放して終わり、別の cam が取り直したロックを消す」穴も、kill -0 の後に pid を読み直す形にして直した。TLC（Lock.tla、#76 で今の作りに書き直した）では、cam 3つ・どの行でも止まる・残りから始める範囲（449,005 状態）と、cam 4つで消す役の中では止まらない範囲（27,490,544 状態）で通る。どちらも前提「mkdir から1分以内に pid を書く」「.sync.break を1分以内に手放す」つき（外すと反例）。cam 4つで、消す役の中で止まった cam の .sync.break が残っていると破れる（#79、本物の cam での再現は未作成）。再現4本（S10-stale、S10-holdover、S10-release-window、S11）は直した cam で10回とも 0、打ち切りなし。S10-release-window は 7381f8d の cam で10回とも 1。読み直しの穴は合図で止められない組み込みの間なので、tests/sync_lock_test.sh の8で kill を差し替えて確かめた（7381f8d の cam で落ちる） |
 | S11 | 古いロックがあっても、同期は止まらずに進む | sync_lock_clear_stale 230行、sync_lock_release 250行 | 停止 | TLA+、再現 | 反例（#55）だったが、#72 で直った。再現は合図を置き直し、#72 より前の cam（8c1b562）で 1、7381f8d と直した cam で 0、打ち切りなし（#76）。TLC の Lock_fix_live（公平性つき、cam 3つ）で、止まらなかった cam はいつか同期を終える（SyncEnds）が通る |
-| S12 | cam と Claude Code の .claude.json の書き込みが重なっても、値は消えない | sync_claude_json、replace_if_unchanged、trust_cwd、README 86〜91行 | 保存 | 再現 | 反例（#56）だったが、#72 で直った（再現2本が 0）。読み直してから置き換えるまでの間の書き込みは防げない（README 86〜91行の既知の制限） |
+| S12 | cam と Claude Code の .claude.json の書き込みが重なっても、値は消えない | sync_claude_json、replace_if_unchanged、trust_cwd、README の「共通にする `.claude.json` の項目」の節の「動いているセッションの Claude Code も `.claude.json` を書きます」から「次の重なりは防げず」の箇条まで | 保存 | 再現 | 反例（#56）だったが、#72 で直った（再現2本が 0）。読み直してから置き換えるまでの間の書き込みは防げない（README の「次の重なりは防げず」の箇条に書いた既知の制限） |
 | S13 | プロファイルにあった実体は捨てず、~/.claude か .cam-replaced に移す | adopt 156〜177行 | 保存 | 有界検査 | 有界検査（528通り） |
 | S14 | アカウントごとの名前（PER_ACCOUNT）は ~/.claude へのリンクにならず、それ以外の名前は ~/.claude へのリンクになる | sync_profile、unlink_per_account、PER_ACCOUNT 74行 | 安全 | 有界検査 | 反例3つ（#67、#68、#69。#69 は意図の確認） |
 | S15 | cam が書く .claude.json は、一時ファイルから mv で置き換え（読み手は書きかけを見ない）、権限は 600 | sync_claude_json、trust_cwd、adopt_write_master | 原子性 | 論証、有界検査 | 論証（書き込み箇所89行の分類）と有界検査（権限 600） |
