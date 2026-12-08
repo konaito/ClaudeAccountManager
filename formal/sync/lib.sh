@@ -13,7 +13,7 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # それに cam auto のセッションの名前（session_args。同期の部分は変えていない）を重ねた cam（7106bbb）は 59f14c72…b887。
 # 今の値は、それに #64〜#68 の直し（形の違う projects・githubRepoPaths、null の値、初回の控え、.cam-replaced、相対リンク、
 # ロックの trap）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=707a74f07a360d94d43c32576612b717b990f0e99850fa7baed80eef5d2a3532
+CAM_SHA_EXPECTED=44c3beb621a378dfd48f26a8eb76dda26ecadf38a61a203652f8afbf82ae3ca8
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

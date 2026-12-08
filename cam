@@ -502,7 +502,9 @@ sync_plan_v() {
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
         [[ -f "$f" ]] && files+=("$f")
     done
-    [[ ${#files[@]} -gt 0 ]] || return 1
+    # .claude.json がどこにも無くても、初めての起動なら計画を立てる（起動するプロファイルを作り、控えを書く）。
+    # 1つずつの同期に任せると控えを書かず、2回目の同期で初めて書く（issue #65、S5）
+    [[ ${#files[@]} -gt 0 || ( $fresh == 1 && -n "$selfpj" ) ]] || return 1
     [[ -f "$MASTER_JSON" ]] || adopt=0
     if [[ $adopt == 1 ]]; then
         ledger_v || ledger=$(jq -c 'if type == "array" then . else [] end' "$MCP_LEDGER" 2>/dev/null) || ledger='[]'
@@ -524,7 +526,7 @@ sync_plan_v() {
         out=$(jq -n -r --arg master "$MASTER_JSON" --argjson adopt "$adopt" --argjson l "$ledger" --argjson n "${#files[@]}" \
             --argjson share "$share" --argjson fresh "$fresh" --arg selfpj "$selfpj" --argjson keys "$SHARED_CONFIG_KEYS" --arg mts "$mts" \
             --rawfile ledger "$sl" --rawfile settings "$st" --rawfile catalog "$cat" --rawfile pin "$pin" \
-            "$SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" "${files[@]}" </dev/null 2>/dev/null) || return 1
+            "$SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" ${files[@]+"${files[@]}"} </dev/null 2>/dev/null) || return 1
         [[ $'\n'"$out"$'\n' == *$'\n'mtimes$'\n'* && -z "$mts" ]] || break
         # 変更時刻（秒、小数あり）
         mts=$(stat -f '%Fm' "${files[@]}" 2>/dev/null) || return 1
