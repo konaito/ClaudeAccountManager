@@ -26,7 +26,7 @@ c_mo=$(cd "$ROOT" && uv run --quiet python formal/sync/gen.py model | jq -c 'sel
 [[ -n "$c_mo" && -n "$c_s3" && -n "$c_s2" && -n "$c_tr" && -n "$c_top" ]] || abort "変異試験のケースを選べない"
 mut ledger-ignored 's/\(\.key as \$k \| \$l \| index\(\$k\) \| not\)/true/' '"S3' "$SYNC_DIR/case.sh" "$c_s3"
 mut no-adopt 's/if \$adopt == 1 then/if false then/' '"S2"|"S1' "$SYNC_DIR/case.sh" "$c_s2"
-mut no-trust-copy 's/\| reduce \$t\[\] as \$p \(\.; \.projects\[\$p\]\.hasTrustDialogAccepted = true\)//' '"S4-union"' "$SYNC_DIR/case.sh" "$c_tr"
+mut no-trust-copy 's/\| reduce \$t\[\] as \$p \(\.; projects_obj\(\$p\) \| \.projects\[\$p\]\.hasTrustDialogAccepted = true\)//' '"S4-union"' "$SYNC_DIR/case.sh" "$c_tr"
 mut mode-644 's/(tmp=\$\(mktemp "\$f\.cam\.XXXXXX"\) \|\| return 2\n\s*if ! printf .*? \|\| ! )chmod 600/${1}chmod 644/' '"S15:' "$SYNC_DIR/case.sh" "$c_s2"
 mut drop-unmanaged 's/\| if \$c == null then \. else apply_share\(\$c\) end/| del(.numStartups) | if \$c == null then . else apply_share(\$c) end/' '"S9"' "$SYNC_DIR/case.sh" "$c_s2"
 mut share-keeps-old 's/\[first\(\$ko\[\] \| sel \| select\(\. != \$base\)\)\]/[]/' '"S7"|"S8' "$SYNC_DIR/case.sh" "$c_top"
