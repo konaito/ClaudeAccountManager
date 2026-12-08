@@ -2084,22 +2084,29 @@ proc_field() {
 # そこで、claude の直後に権限の指定が続いている間だけ読み、ほかの語が出たらそこで読むのをやめる。
 # --permission-mode の値に空白を入れると claude が不正な値として起動を断るので、2語の形も読んでよい。
 # 権限の指定がほかのオプションの後ろにある起動は、権限を付けずに再開する（前より強い権限にはならない）。
+# 同じ指定が重なっていれば1つにまとめ、先に出たほうを残す（issue #40。alias の cam auto --dangerously-skip-permissions に
+# 同じ指定を足して開くと2つ並ぶ）。--permission-mode は、2語の形と = の形で値が同じなら同じ指定とみなす。値が違えば両方残す。
 perm_of_args() {
     local -a w=() out=()
-    local i t
+    local i t k seen=" "
     read -r -a w <<<"$1" || true
     for ((i = 1; i < ${#w[@]}; i++)); do
         t=${w[i]}
         case "$t" in
-            --dangerously-skip-permissions|--allow-dangerously-skip-permissions) out+=("$t") ;;
+            --dangerously-skip-permissions|--allow-dangerously-skip-permissions) k=$t ;;
             --permission-mode)
                 [[ "${w[i+1]:-}" =~ ^($RE_MODES)$ ]] || break
-                out+=("$t" "${w[i+1]}"); i=$((i + 1)) ;;
+                k="--permission-mode=${w[i+1]}" ;;
             --permission-mode=*)
                 [[ "${t#--permission-mode=}" =~ ^($RE_MODES)$ ]] || break
-                out+=("$t") ;;
+                k=$t ;;
             *) break ;;
         esac
+        if [[ "$seen" != *" $k "* ]]; then
+            seen+="$k "
+            if [[ "$t" == --permission-mode ]]; then out+=("$t" "${w[i+1]}"); else out+=("$t"); fi
+        fi
+        [[ "$t" == --permission-mode ]] && i=$((i + 1))
     done
     if [[ ${#out[@]} -eq 0 ]]; then echo '[]'; else printf '%s\n' "${out[@]}" | jq -R . | jq -sc .; fi
 }
