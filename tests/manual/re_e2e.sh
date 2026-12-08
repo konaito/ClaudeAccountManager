@@ -5,7 +5,8 @@
 #
 # 切り離した tmux（専用のソケット）の中で、次の4つを確かめる。
 #   1. cam auto で開いて1通送り、閉じてから cam re で、同じ ID と同じ権限の指定で再開する
-#   2. 同じ端末で claude -p /usage を走らせても、記録が増えない（/usage はモデルに聞かないローカルのコマンド）
+#   2. 同じ端末で claude -p /usage を走らせても、記録が増えない（/usage はモデルに聞かないローカルのコマンド）。
+#      起動するアカウントを1つにするため、cam auto が選んだアカウントの起動用コマンド（~/.cam/bin/<名前>）で走らせる
 #   3. 別の端末（tmux の別の窓。tty もシェルも違う）では cam re が断り、終了コードが 1 になる
 #   4. cam re の hook（# cam-re）が会話に何も差し込まない（会話のファイルに残る hook の出力が空）
 #
@@ -203,12 +204,21 @@ else result FAIL "1. cam re の再開（引数: ${args2}）"; fi
 # ---- 確認2: 同じ端末で claude -p /usage を走らせても記録が増えない ----
 n2=$(count_records "$TTY_A" "$SH_A")
 lines2=$(wc -l <"$HOME/.cam/re/$TTY_A" | tr -d ' ')
-send_line a "claude -p /usage >/dev/null 2>&1; echo \"p-rc=\$?\""
+# 確認1で起動した claude の CLAUDE_CONFIG_DIR の末尾がアカウントの名前。無ければ（~/.claude のコマンド）素の claude を使う
+ACC=$(sed -n 's|^CLAUDE_CONFIG_DIR=.*/profiles/||p' "$ART/claude1.config_dir.txt")
+PCMD=claude
+[[ -n "$ACC" && -x "$HOME/.cam/bin/$ACC" ]] && PCMD="$HOME/.cam/bin/$ACC"
+log "確認2で走らせる: $PCMD -p /usage"
+send_line a "\"$PCMD\" -p /usage >/dev/null 2>&1; echo \"p-rc=\$?\""
 wait_for 90 "claude -p が終わる" pane_has a 'p-rc=[0-9]' || { capture a p; abort "claude -p が終わりません"; }
 sleep 1
 capture a p
-if [[ "$(count_records "$TTY_A" "$SH_A")" == "$n2" && "$(wc -l <"$HOME/.cam/re/$TTY_A" | tr -d ' ')" == "$lines2" ]]; then
-    result ok "2. 同じ端末の claude -p /usage では記録が増えない（$n2 件のまま）"
+prc=$(grep -o 'p-rc=[0-9][0-9]*' "$ART/p.pane.txt" | tail -1)
+if [[ "$prc" != p-rc=0 ]]; then
+    # claude -p が起動で落ちていると、記録が増えないのは当たり前で、確かめたことにならない
+    result FAIL "2. claude -p /usage が終了コード 0 で終わらなかった（${prc}）"
+elif [[ "$(count_records "$TTY_A" "$SH_A")" == "$n2" && "$(wc -l <"$HOME/.cam/re/$TTY_A" | tr -d ' ')" == "$lines2" ]]; then
+    result ok "2. 同じ端末の claude -p /usage（${PCMD##*/}、終了コード 0）では記録が増えない（${n2} 件のまま）"
 else
     result FAIL "2. claude -p で記録が増えた（$n2 → $(count_records "$TTY_A" "$SH_A")）"
 fi
