@@ -4,7 +4,8 @@
 # 起動したフォルダ（cwd）を全部のノードにして、本物の cam trust を走らせる。
 # 前もって信頼済みのフォルダ: 無し、大元だけ R/a、p1 だけ R/a/b/c。
 # 期待値は cam の外で作る: cwd の物理パスから / まで上へたどり、.git（フォルダかファイル）があるところで止めた範囲。
-#   書く先 = git の中ならその一番上、外なら cwd。書く先か cwd がホームなら、どのファイルも変えない（例外として数える）。
+#   書く先 = git の中ならその一番上、外なら cwd。cwd がホームなら、どのファイルも変えない（例外として数える）。
+#   一番上がホームのとき（ホームに .git がある）は、書く先を cwd にする（issue #70）。
 #   それ以外は、全ファイル（大元とログイン済みのプロファイル）で範囲のどこかが信頼済みになる。範囲のどこかが既に
 #   信頼済みのファイルは変えない。そうでないファイルには projects[書く先].hasTrustDialogAccepted = true だけを足す。
 #   ホームフォルダは書かない。ログインしていないプロファイルに .claude.json を作らない。
@@ -27,6 +28,7 @@ if [[ "${1:-}" != one ]]; then
     echo "== trust17: $(wc -l <"$out" | tr -d ' ') / $want 回"
     jq -r '.fails[]' "$out" | sed 's/:.*//' | sort | uniq -c | sed 's/^/   落ちた /'
     jq -r 'select(.home_exception) | "home"' "$out" | sort | uniq -c | sed 's/^/   ホームの例外（何も書かない） /'
+    jq -r 'select(.home_root) | "home-root"' "$out" | sort | uniq -c | sed 's/^/   一番上がホームなので cwd を書く（#70） /'
     jq -r 'select(.wrote > 0) | "wrote"' "$out" | sort | uniq -c | sed 's/^/   書いた回 /'
     [[ "$(wc -l <"$out" | tr -d ' ')" == "$want" ]] || { echo "!! 行数が合わない"; exit 1; }
     [[ "$(jq -s 'map(.fails | length) | add' "$out")" == 0 ]] && exit 0 || exit 1
@@ -72,7 +74,9 @@ for pre in none master-a p1-abc; do
             d=$(dirname "$d")
         done
         key="${root:-$cwd}"
-        exc=false; [[ "$cwd" == "$home_phys" || "$key" == "$home_phys" ]] && exc=true
+        # 一番上がホームなら cwd を書く（issue #70）。数えるために home_root に控える
+        home_root=false; [[ "$key" == "$home_phys" && "$cwd" != "$home_phys" ]] && { key="$cwd"; home_root=true; }
+        exc=false; [[ "$cwd" == "$home_phys" ]] && exc=true
         rjson=$(printf '%s\n' "${range[@]}" | jq -R . | jq -sc .)
         (cd "${N[$ci]}" && "$CAM" trust >"$T/out" 2>&1); rc=$?
         fails=()
@@ -100,8 +104,8 @@ for pre in none master-a p1-abc; do
         [[ -s "$T/fake-calls" ]] && fails+=(FAKE-CALLED)
         fj=$(printf '%s\n' ${fails[@]+"${fails[@]}"} | sed '/^$/d' | sort -u | jq -R . | jq -sc .)
         out_lines+=("$(jq -nc --arg form "$form" --arg hp "$hp" --arg g "$gits" --arg pre "$pre" --argjson ci "$ci" \
-            --arg key "${key#$(phys "$T")}" --argjson exc $exc --argjson wrote $wrote --argjson fails "$fj" \
-            '{form: $form, home: $hp, git: $g, pre: $pre, cwd: $ci, key: $key, home_exception: $exc, wrote: $wrote, fails: $fails}')")
+            --arg key "${key#$(phys "$T")}" --argjson exc $exc --argjson hr $home_root --argjson wrote $wrote --argjson fails "$fj" \
+            '{form: $form, home: $hp, git: $g, pre: $pre, cwd: $ci, key: $key, home_exception: $exc, home_root: $hr, wrote: $wrote, fails: $fails}')")
         if [[ "$fj" != '[]' ]]; then
             dd="$ART/cases/trust17-$form-$hp-$gits-$pre-$ci"; rm -rf "$dd"; mkdir -p "$dd"
             for f in "${files[@]}"; do cp "$f" "$dd/$(echo "${f#$HOME/}" | tr / _)"; done

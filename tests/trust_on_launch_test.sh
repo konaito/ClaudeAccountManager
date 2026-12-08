@@ -110,10 +110,12 @@ check "信頼されていない git の外のフォルダが入る" "$(trusted "
 # 8. ホームフォルダでは書かない（Claude Code はホームの信頼を記録しない）
 launch "$HOME" ceo
 check "ホームフォルダは書かない" "$(trusted "$HOME")" "$P/ceo/.claude.json" null
-# ホームが git リポジトリでも、その下の git の外のフォルダでホームを書かない
+# ホームが git リポジトリでも、その下の git の外のフォルダでホームを書かず、起動したフォルダを書く（issue #70）
 mkdir -p "$HOME/.git" "$HOME/Downloads"
 launch "$HOME/Downloads" ceo
 check "ホームが git リポジトリでもホームを書かない" "$(trusted "$HOME")" "$P/ceo/.claude.json" null
+check "ホームが git リポジトリなら起動したフォルダを書く" "$(trusted "$HOME/Downloads")" "$P/ceo/.claude.json" true
+check "ホームが git リポジトリなら大元にも起動したフォルダを書く" "$(trusted "$HOME/Downloads")" "$HOME/.claude.json" true
 rmdir "$HOME/.git"
 
 # 9. --default のコマンドでも、全部の .claude.json に書いてから ~/.claude のまま起動する

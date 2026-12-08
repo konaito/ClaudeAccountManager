@@ -93,9 +93,9 @@ f="$ART/results-trust17.jsonl"
 if [[ -f "$f" ]]; then
     n=$(jq -c 'select((.fails | length) > 0)' "$f" | wc -l | tr -d ' ')
     [[ "$n" == 0 ]] || bad "trust17: $n 回落ちた"
-    # 書かなかった回を2つに分ける。cwd がホーム自身の回と、cwd はホームでないが書く先（いちばん近い .git）がホームの回（S17 の反例）
+    # cwd がホーム自身の回（何も書かない）と、いちばん近い .git がホームなので cwd を書いた回（#70、前は S17 の反例）を数える
     ch='(.home == "R" and .cwd == 0) or (.home == "a" and .cwd == 1) or (.home == "b" and .cwd == 2)'
-    echo "   trust17 $(wc -l <"$f" | tr -d ' ') 回  書いた $(jq -c 'select(.wrote > 0)' "$f" | wc -l | tr -d ' ') 回  cwd がホーム $(jq -c "select($ch)" "$f" | wc -l | tr -d ' ') 回  書く先がホーム（S17 の反例）$(jq -c "select(.home_exception and (($ch) | not))" "$f" | wc -l | tr -d ' ') 回"
+    echo "   trust17 $(wc -l <"$f" | tr -d ' ') 回  書いた $(jq -c 'select(.wrote > 0)' "$f" | wc -l | tr -d ' ') 回  cwd がホーム $(jq -c "select($ch)" "$f" | wc -l | tr -d ' ') 回  一番上がホームなので cwd を書いた（#70）$(jq -c 'select(.home_root)' "$f" | wc -l | tr -d ' ') 回"
 else
     bad "trust17: 結果が無い"
 fi

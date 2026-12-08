@@ -36,6 +36,9 @@ mut ledger-always-written 's/\$sh\.ledger == \(\$ledger \| rtrimstr\("\\n"\)\)/f
 mut model-overwrites-user 's/elif \$p != "" then \{unpin: true\}/elif \$p != "" then {set: "m-new", from: \$s.model}/' '"S16"' "$SYNC_DIR/case.sh" "$c_mo"
 mut pa-linked 's/per_account "\$f" && continue/false \&\& continue/' 'S14-pa-link' "$SYNC_DIR/links.sh" one foo.lock file absent
 mut adopt-discards 's/mv "\$c" "\$keep\/\$f\/"/rm -rf "\$c"/' '"S13"' "$SYNC_DIR/links.sh" one plain dir dir
-mut trust-home 's/\[\[ "\$key" == "\$home" \]\] && return 0/true/' 'S17-home' "$SYNC_DIR/trust.sh" one physical a 0100
+# 一番上がホームのとき cwd に替えずにホームを書く変異（#70 の前に戻すのではなく、ホームを書く側に壊す）
+mut trust-home 's/\[\[ "\$TRUST_KEY" == "\$home" \]\] && TRUST_KEY="\$cwd"/:/' 'S17-home' "$SYNC_DIR/trust.sh" one physical a 0100
+# #70 の前の動き（一番上がホームなら何も書かない）に戻す変異。S17-range で落ちる
+mut trust-home-skip 's/\[\[ "\$TRUST_KEY" == "\$home" \]\] && TRUST_KEY="\$cwd"/[[ "\$TRUST_KEY" == "\$home" ]] \&\& return 1/' 'S17-range' "$SYNC_DIR/trust.sh" one physical a 0100
 mut trust-no-git-stop 's/if \[\[ -d "\$d\/\.git" \|\| -f "\$d\/\.git" \]\]; then root="\$d"; break; fi/:/' 'S17-' "$SYNC_DIR/trust.sh" one physical out 0010
 exit $rc

@@ -751,18 +751,24 @@ replace_if_unchanged() {
 }
 
 # 起動したフォルダを、Claude Code が信頼を探す範囲で信頼済みにする（issue #24）。
-# Claude Code 2.1.332 は、起動したフォルダの実体のパスから上へたどり、projects[パス].hasTrustDialogAccepted が
+# Claude Code（2.1.332 と 2.1.340 で確認）は、起動したフォルダの実体のパスから上へたどり、projects[パス].hasTrustDialogAccepted が
 # true のフォルダがあれば信頼済みとみなす。git リポジトリの中では、.git（フォルダかファイル）がある
 # いちばん近いフォルダでたどるのを止める。worktree とサブモジュールでは、それぞれのフォルダで止まる。
 # この範囲のどれかが信頼済みのファイルには何もしない。そうでないファイルには、git の中ならそのいちばん上を、
-# 外なら起動したフォルダを書く。書く先がホームフォルダになるときは書かない（Claude Code もホームの信頼は記録しない）。
+# 外なら起動したフォルダを書く。ホームフォルダは書かない。ホームで起動したときは何もしない（Claude Code も、
+# ホームで起動したときの信頼は記録しない）。ホームに .git があり（dotfiles を ~/.git で管理する使い方）、いちばん上が
+# ホームになるときは、起動したフォルダを書く（issue #70）。Claude Code 本体は確認画面で選ぶとホームを記録するが、
+# cam は確認画面を出さずに書くので、起動したフォルダより広くは書かない。起動したフォルダは範囲に入るので、確認画面は出ない。
 # 書く先は ~/.claude.json とログイン済みの全プロファイルの .claude.json。読めないファイルは書かない。
-trust_cwd() {
-    local cwd home d root="" key f need
-    local -a range=() files=()
-    cwd=$(pwd -P 2>/dev/null) || return 0
+# trust_range_v は書く先を TRUST_KEY に、範囲を TRUST_RANGE（改行区切り）に入れる。書かないときは 1 を返し、両方を空にする
+TRUST_KEY="" TRUST_RANGE=""
+trust_range_v() {
+    local cwd home d root=""
+    local -a range=()
+    TRUST_KEY="" TRUST_RANGE=""
+    cwd=$(pwd -P 2>/dev/null) || return 1
     home=$(cd "$HOME" 2>/dev/null && pwd -P) || home="$HOME"
-    [[ "$cwd" == "$home" ]] && return 0
+    [[ "$cwd" == "$home" ]] && return 1
     d="$cwd"
     while :; do
         range+=("$d")
@@ -770,21 +776,27 @@ trust_cwd() {
         [[ "$d" == / ]] && break
         d="${d%/*}"; [[ -n "$d" ]] || d=/
     done
-    key="${root:-$cwd}"
-    [[ "$key" == "$home" ]] && return 0
+    TRUST_KEY="${root:-$cwd}"
+    [[ "$TRUST_KEY" == "$home" ]] && TRUST_KEY="$cwd"
+    # サブシェルを作らないよう printf -v で作り、$(...) と同じく最後の改行を全部除く（issue #82）
+    printf -v TRUST_RANGE '%s\n' "${range[@]}"; TRUST_RANGE="${TRUST_RANGE%"${TRUST_RANGE##*[!$'\n']}"}"
+}
+
+trust_cwd() {
+    local f need key range
+    local -a files=()
+    trust_range_v || return 0
+    key="$TRUST_KEY" range="$TRUST_RANGE"
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
         [[ -f "$f" ]] && files+=("$f")
     done
     [[ ${#files[@]} -gt 0 ]] || return 0
     local filter='select(type == "object" and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not)) | input_filename'
-    local range_text
-    # サブシェルを作らないよう printf -v で作り、$(...) と同じく最後の改行を全部除く（issue #82）
-    printf -v range_text '%s\n' "${range[@]}"; range_text="${range_text%"${range_text##*[!$'\n']}"}"
     # ふだんは1回の jq で全ファイルを見る。読めないファイルがあると jq はそこで止まるので、1つずつ見直す
-    if ! need=$(jq -r --arg r "$range_text" "$filter" "${files[@]}" 2>/dev/null); then
+    if ! need=$(jq -r --arg r "$range" "$filter" "${files[@]}" 2>/dev/null); then
         need=""
         for f in "${files[@]}"; do
-            need+=$(jq -r --arg r "$range_text" "$filter" "$f" 2>/dev/null)$'\n' || true
+            need+=$(jq -r --arg r "$range" "$filter" "$f" 2>/dev/null)$'\n' || true
         done
     fi
     while IFS= read -r f; do
