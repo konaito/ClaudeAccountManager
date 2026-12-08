@@ -54,6 +54,7 @@ refresh_one()|~/.cam の refresh の記録と、空の一時フォルダ
 re_record()|~/.cam の cam re の記録
 re_install_hook()|settings.json（hook）
 cmd_re()|書き込みなし（>/dev/null）
+session_args()|書き込みなし（uuidgen の 2>/dev/null だけ。#86 で足した関数）
 re_hook_installed()|書き込みなし（settings.json を jq で読み、出力は /dev/null）
 (top)|書き込みなし（文字列の定数）
 EOF
