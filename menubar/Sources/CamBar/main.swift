@@ -178,6 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 更新中のコマンド。更新の cam が終わるまで、届いた JSON の refreshing をこの値にそろえる
     var refreshingNow: [String] = []
     let power = PowerWatch()
+    // 起きた後の読み取り（#34）を、動いている読み取りが終わるのを待って走らせる
+    var pollAfterLoading = false
     var timer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -191,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         item.menu = menu
         updateTitle()
+        power.onSettled = { [weak self] in self?.refreshAfterWake() }
         refresh()
         // 使用率の API は公開されていないので、間隔は控えめにする
         timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
@@ -232,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loading = true
         pollCount += 1
         let poll = pollCount
-        let display = DisplayState.current(systemAsleep: power.asleep)
+        let display = DisplayState.current(systemAsleep: power.asleep, waking: power.waking)
         let allowRefresh = !refreshRunning
         let withRefresh = display.awake && allowRefresh
         if withRefresh { refreshRunning = true }
@@ -244,6 +247,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             DispatchQueue.main.async { self?.finished(result, poll: poll, withRefresh: withRefresh) }
         }
+    }
+
+    // 起きた通知から PowerWatch.settle 秒たった（#34）。次のタイマーを待たずに読み取りを1回走らせ、
+    // 期限切れのコマンドがあれば更新させる。読み取りが動いていれば、それが終わってから走らせる
+    func refreshAfterWake() {
+        if loading {
+            pollAfterLoading = true
+            logLine("起きた通知から \(Int(PowerWatch.settle)) 秒たったが、読み取りが動いているので、終わってから1回走らせる")
+            return
+        }
+        logLine("起きた通知から \(Int(PowerWatch.settle)) 秒たったので、読み取りを1回走らせる")
+        refresh()
     }
 
     // JSON が1件届いた
@@ -270,6 +285,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             error = e.localizedDescription
         }
         updateTitle()
+        if pollAfterLoading, !loading {
+            pollAfterLoading = false
+            logLine("起きた後の読み取りを走らせる")
+            refresh()
+        }
     }
 
     // メニューバーには cam auto が選ぶコマンドとその5時間枠を出す
@@ -307,7 +327,7 @@ if let mode = arguments.first, mode.hasPrefix("--") {
         exit(0)
     case "--display-state":
         // いまの画面の判定を出す（スリープの通知は見ない）
-        let display = DisplayState.current(systemAsleep: false)
+        let display = DisplayState.current(systemAsleep: false, waking: false)
         print("\(display.awake ? "ついている" : "消えている")（\(display.text)）")
         exit(0)
     default:
