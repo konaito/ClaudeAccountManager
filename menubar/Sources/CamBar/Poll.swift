@@ -65,8 +65,8 @@ struct DisplayState {
 // その間にスリープに入る通知か次の起きた通知が来たら、その回の onSettled は呼ばない（世代で見分ける）。
 // 通知センターと予約は差し替えられる（試験は tests/property/cambar の wakeSettleRunsOnePoll）。
 final class PowerWatch {
-    // 起きた通知から、更新を走らせてよいとするまでの秒数。2026-12-05〜12-08 の pmset -g log と
-    // WirelessRadioManagerd のログで、Wake から Wi-Fi がつながるまで 0.45〜1.83 秒（19回）、
+    // 起きた通知から、更新を走らせてよいとするまでの秒数。2026-12-02〜12-08 の pmset -g log と
+    // WirelessRadioManagerd のログで、Wake から Wi-Fi がつながるまで 0.45〜1.83 秒（行の見つかった22回）、
     // Wake から起きた通知まで 0〜3 秒（28回、秒の単位）だった。起きた通知の時点で Wi-Fi はほぼつながっている。
     // DHCP と DNS まで通るかは1回しか見ていない（12-09、Wi-Fi が切れていない回）ので、測った最大の約5倍にした。
     // 短すぎると更新が失敗して cam の10分の制限に入り、長すぎても「不明」が数秒長く残るだけなので、長い側に倒す。
