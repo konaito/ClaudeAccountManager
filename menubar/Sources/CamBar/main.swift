@@ -157,6 +157,9 @@ struct UsageView: View {
             }
         }
         .font(.system(size: 13).monospacedDigit())
+        // どの欄も、文の幅より狭くしない。理由の文を3列にまたがせた行があると、Grid がまたいだ列の幅をその文に合わせて
+        // 縮め、メールが省略され、リセットの時刻が折り返していた（#35）
+        .fixedSize()
     }
 }
 
