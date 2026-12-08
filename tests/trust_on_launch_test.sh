@@ -173,4 +173,14 @@ n=$(wc -l <"$tmp/jq.count" | tr -d ' ')
 [[ "$(sums)" == "$before" ]] && ok "何も変わっていない起動では .claude.json を書かない" || ng "何も変わっていない起動では .claude.json を書かない"
 [[ -f "$tmp/launched" ]] && ok "jq を数える起動でも claude を起動する" || ng "jq を数える起動でも claude を起動する"
 
+# 14. 同期がリンクの段で止まっても、起動したフォルダは信頼済みにして claude を起動する（issue #84。前の版は cam trust を先に呼んでいた）
+# ~/.claude とプロファイルの両方に .cam-replaced のファイルがあると、sync_profile の adopt が止まる（S14、formal/sync/links.sh）
+echo m >"$HOME/.claude/.cam-replaced"; echo p >"$P/cto/.cam-replaced"
+git_init "$W/repo6"
+launch "$W/repo6" cto
+check "同期が途中で止まっても起動したフォルダを信頼済みにする" "$(trusted "$W/repo6")" "$P/cto/.claude.json" true
+check "同期が途中で止まっても大元に信頼を書く" "$(trusted "$W/repo6")" "$HOME/.claude.json" true
+[[ -f "$tmp/launched" ]] && ok "同期が途中で止まっても claude を起動する" || ng "同期が途中で止まっても claude を起動する"
+rm -f "$HOME/.claude/.cam-replaced" "$P/cto/.cam-replaced"
+
 exit $fail

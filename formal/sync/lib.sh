@@ -13,7 +13,7 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # それに cam auto のセッションの名前（session_args。同期の部分は変えていない）を重ねた cam は 59f14c72…b887。
 # それに #70（一番上がホームなら起動したフォルダを書く）を重ねた cam は 4b677b35…b5b4。
 # 今の値は、それに #84（起動用コマンドの前段を cam sync <名前> --trust の1回にする）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=b9a8575102ddac18342cdf5593a013cacdd8dba476bed86a2f703e719acbd03d
+CAM_SHA_EXPECTED=47b199699a3c4a191d22f1ae48543e2bedcfa3cd30e3efbd5d7abbe17ace6af2
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

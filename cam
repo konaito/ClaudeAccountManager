@@ -560,6 +560,8 @@ apply_sync_plan() {
     # 重なりで共通の値を当てられなかったファイルがあれば、控えは前のままにする（sync_claude_json）
     [[ $got == 1 && -n "$sl" && $SYNC_SHARE_SKIPPED == 0 ]] && write_share_ledger "$sl"
     [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
+    # cam sync <名前> --trust の信頼は書き終えた（cmd_sync の EXIT の trap は、もう書かない）
+    TRUST_KEY="" TRUST_RANGE=""
     return 0
 }
 
@@ -838,17 +840,22 @@ trust_separately() {
 # cam sync <名前> [--trust]。--trust はプロファイルの起動用コマンドが付ける（issue #84）。前の版の起動用コマンドは
 # cam trust と cam sync <名前> を別のプロセスで呼び、それぞれ全部の .claude.json を jq で読んでいた。--trust では、
 # 起動したフォルダの信頼を同期の計画（SYNC_PLAN）に入れ、1回の読み込みで両方を決める。書いた結果は前の版の2回の呼び出しと同じ。
+# 例外は、共通の値が2つのファイルで別々に変わっていたとき。前の版は cam trust の書き込みで変更時刻が新しくなり、
+# cam trust が最後に書いたファイルの値が勝っていた。今は書く前の変更時刻で決めるので、本人が後から変えた値が勝つ。
 # --trust は名前の後に置く。前の版の cam は2つ目の引数を見ないので、cam を前の版に戻しても同期は動き、起動用コマンドも前の形に戻る
 cmd_sync() {
     local name="${1:-}"
     [[ -n "$name" ]] || die "使い方: cam sync <名前> [--trust]"
     TRUST_KEY="" TRUST_RANGE=""
     if [[ "${2:-}" == --trust ]]; then
-        # プロファイルが無ければ、前の版の起動用コマンドと同じく信頼だけを書いてから止まる
-        [[ -d "$PROFILES/$name" ]] || { trust_cwd; die "プロファイルがありません: $name"; }
         trust_range_v || true
+        # 同期が信頼を書く前に止まっても（プロファイルが無い、リンクを張れない）、前の版の起動用コマンドの cam trust と
+        # 同じく信頼は書く。計画どおりに書き終えたら apply_sync_plan が TRUST_KEY を空にするので、そのあとは何もしない
+        [[ -n "$TRUST_KEY" ]] && trap trust_separately EXIT
     fi
     sync_profile "$name"
+    trust_separately
+    trap - EXIT
 }
 
 # 1つのファイルで、フォルダを信頼済みにする。読んでから置き換えるまでの間に書き換わっていたら、読み直してやり直す（issue #56）
