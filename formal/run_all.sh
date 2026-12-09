@@ -55,6 +55,7 @@ for a in "${areas[@]}"; do
                     # #72 で直った反例（#54 #55 #56 #60）
                     S2-lockless-mcp-loss.sh|S10-stale-lock-double-holder.sh|S10-holdover-double-holder.sh|S11-stale-lock-race.sh|S12-profile-overwrite.sh|S12-master-overwrite.sh|B7-stale-clock.sh) want=0 ;;
                     S10-release-window-double-holder.sh) want=0 ;;   # #77 で直した反例。直す前の cam で 1 になることは formal/tla/run.sh で見る
+                    A2b-fable-reserve.sh) want=0 ;;   # #61 で直した反例。直す前の cam で 1 になることは issue #61 のコメントに残した
                     *) want=1 ;;
                 esac
                 run "repro/$(basename "$f" .sh)" "$want" bash "$f"

@@ -55,6 +55,7 @@ re_record()|~/.cam の cam re の記録
 re_install_hook()|settings.json（hook）
 cmd_re()|書き込みなし（>/dev/null）
 re_hook_installed()|書き込みなし（settings.json を jq で読み、出力は /dev/null）
+session_args()|書き込みなし（rm は claude のサブコマンドの名前で、case の語。#86）
 (top)|書き込みなし（文字列の定数）
 EOF
 known=$(sed -n '/^sync_claude_json()|/,/^(top)|/p' "$0" | cut -d'|' -f1 | sort -u)
