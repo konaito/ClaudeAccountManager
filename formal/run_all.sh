@@ -55,6 +55,9 @@ for a in "${areas[@]}"; do
                     # #72 で直った反例（#54 #55 #56 #60）
                     S2-lockless-mcp-loss.sh|S10-stale-lock-double-holder.sh|S10-holdover-double-holder.sh|S11-stale-lock-race.sh|S12-profile-overwrite.sh|S12-master-overwrite.sh|B7-stale-clock.sh) want=0 ;;
                     S10-release-window-double-holder.sh) want=0 ;;   # #77 で直した反例。直す前の cam で 1 になることは formal/tla/run.sh で見る
+                    # #64〜#68 で直した反例（S5、S6、S7、S14 の2本）と、#69 で意図どおりと決めた S14-foreign-link-kept
+                    S5-fresh-ledger-rewrite.sh|S6-explicit-null-need.sh|S6-gh-null-need.sh|S7-nonobject-githubRepoPaths.sh|S7-nonobject-projects.sh) want=0 ;;
+                    S14-relative-per-account-link.sh|S14-cam-replaced-in-master.sh|S14-foreign-link-kept.sh) want=0 ;;
                     A2b-fable-reserve.sh) want=0 ;;   # #61 で直した反例。直す前の cam で 1 になることは issue #61 のコメントに残した
                     *) want=1 ;;
                 esac

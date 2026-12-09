@@ -186,4 +186,16 @@ t=$(jq -r '.theme' "$HOME/.claude.json")
 check "共通の項目の重なり（書き手も theme を変える）: 3つが同じ値にそろい、無い状態に戻らない" \
     "$(jq -r '.theme' "$P/ceo/.claude.json") $(jq -r '.theme' "$P/cto/.claude.json") $([[ "$t" == light || "$t" == dark ]] && echo 新しい値 || echo "$t")" "$t $t 新しい値"
 
+
+# 9. ロックを取った後で cam が止まっても（ここでは ceo の .claude.json を書けずに die する）、ロックを残さない（#64）。
+#    前の版は残し、次の同期が古いロックとして消すまで（pid が無ければ1分）ロック無しで進む条件になった
+reset
+chmod 555 "$P/ceo"
+"$CAM" sync cto >"$tmp/out9" 2>&1; rc=$?
+chmod 755 "$P/ceo"
+check "止まった同期: 終了コード 1（ceo を書けない）" "$rc" 1
+grep -q 'を書けませんでした' "$tmp/out9" && ok "止まった同期: ceo を書けずに止まった" || ng "止まった同期: ceo を書けずに止まった" "$(head -3 "$tmp/out9")"
+[[ -e "$LOCK" ]] && ng "止まった同期: ロックを残さない" "$(ls -la "$LOCK" 2>&1 | head -3)" || ok "止まった同期: ロックを残さない"
+check "止まった同期: 解放の途中の名前（.sync.lock.rel.*）も残さない" "$(ls "$HOME/.cam" | grep -c '^\.sync\.lock\.rel\.')" 0
+
 exit $fail
