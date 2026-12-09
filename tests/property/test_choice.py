@@ -191,3 +191,25 @@ def test_fable_ignored_for_other_models(rows, model):
     without = choose([fable_line(r, with_fable=False) for r in rows], env=env)
     assert (with_f["choice"], with_f["best"]) == (without["choice"], without["best"]), \
         f"{model} で起動するのに、Fable の週枠で選ぶ結果が変わった"
+
+
+# ---- issue #61: Fable の週枠を見るときも、見ている週枠のそれぞれで保護枠を残す ----
+@st.composite
+def fable_reset_rows(draw):
+    """Fable の週枠のリセット時刻を、全モデルの週枠と別に選ぶ"""
+    rows = draw(ok_rows())
+    return [(*r, draw(st.integers(0, 100)), draw(reset7)) for r in rows]
+
+
+@given(fable_reset_rows())
+# A2b の形: 全モデルの週枠 84%（5日後にリセット）、Fable の週枠 85%（1時間後にリセット）
+@example([("aa", 0, 84, 0, NOW + 120 * 3600, 85, NOW + 3600)])
+# 逆向き: 全モデルの週枠 95%（1時間後にリセット）、Fable の週枠 90%（5日後にリセット）
+@example([("aa", 0, 95, 0, NOW + 3600, 90, NOW + 120 * 3600)])
+def test_fable_normal_keeps_both_reserves(rows):
+    out = choose([f"{as_line(*r[:5])} - {r[5]}.0 {r[6]}" for r in rows], env={"ANTHROPIC_MODEL": "claude-fable-5-2"})
+    if out["choice"] != "normal":
+        return
+    name, five, seven, r5, r7, fable, rf = next(r for r in rows if r[0] == out["best"])
+    assert (1 - F(seven, 100)) - DW >= reserve(r7), f"{name} は全モデルの週枠で保護枠を割るのに通常候補で選んだ"
+    assert (1 - F(fable, 100)) - DW >= reserve(rf), f"{name} は Fable の週枠で保護枠を割るのに通常候補で選んだ"

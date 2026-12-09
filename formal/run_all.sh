@@ -58,6 +58,7 @@ for a in "${areas[@]}"; do
                     # #64〜#68 で直した反例（S5、S6、S7、S14 の2本）と、#69 で意図どおりと決めた S14-foreign-link-kept
                     S5-fresh-ledger-rewrite.sh|S6-explicit-null-need.sh|S6-gh-null-need.sh|S7-nonobject-githubRepoPaths.sh|S7-nonobject-projects.sh) want=0 ;;
                     S14-relative-per-account-link.sh|S14-cam-replaced-in-master.sh|S14-foreign-link-kept.sh) want=0 ;;
+                    A2b-fable-reserve.sh) want=0 ;;   # #61 で直した反例。直す前の cam で 1 になることは issue #61 のコメントに残した
                     *) want=1 ;;
                 esac
                 run "repro/$(basename "$f" .sh)" "$want" bash "$f"

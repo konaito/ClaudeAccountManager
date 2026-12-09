@@ -1211,8 +1211,10 @@ fallback_of() {
 # 使える: 5時間枠も7日枠も 100% 未満で、Fable の週枠も 100% 未満。使用率が取れず控えも無いコマンドは候補にしない。
 # Fable の週枠（9列目）が分からない（- か列が無い）コマンドは、Fable の週枠では外さない。
 # 起動するモデルが Fable でないコマンドは、mask_fable で9列目を - にして渡す（issue #43）。
-# Fable の週枠を見るときは、Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする。
-# 起動するモデルが Fable なので、先に尽きるほうの週枠で保護枠を残す（issue #41）。
+# Fable の週枠を見るときは、Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする（issue #41）。
+# W はスコアだけに使う。通常候補にするか、保護枠を使う候補の中で新しく保護枠を割るかは、見ている週枠のそれぞれで
+# その枠のリセット時刻から保護枠を決めて見る（issue #61）。Fable で使った量は全モデルの週枠にも数えられるので、
+# 残りの少ないほうの枠だけで決めると、もう一方の枠の保護枠を割ることがある。
 # 控え（cached）の値は、取った時刻が STALE_SECONDS 以内なら取れた値と同じに扱い、それより古ければ
 # 使用率の分からないコマンドとして扱う。同じスコアならコマンド順で先のほう。
 # CAM_TEST_NOW で今の時刻（epoch 秒）を差し替えられる（選び方を試す用）。
@@ -1233,16 +1235,28 @@ choose_of() {
             if (!bad && (rname == "" || t < rat)) { rname = $1; rat = t }
             next
         }
-        {
-            h = 1 - $3 / 100; w = 1 - $4 / 100; rw = $6
-            if (fb >= 0 && 1 - fb / 100 < w) { w = 1 - fb / 100; rw = $10 }
-            # 7日枠のリセット時刻が分からないときは、保護枠をいちばん大きくする
+        # reserve(リセット時刻) は保護枠 R。7日枠のリセット時刻が分からないときは、保護枠をいちばん大きくする
+        function reserve(rw,   tw, f) {
             tw = (rw > 0) ? (rw - now) / 3600 : rh
             if (tw < 0) tw = 0
             f = tw / rh; if (f > 1) f = 1
-            r = rr * f
+            return rr * f
+        }
+        {
+            h = 1 - $3 / 100; w7 = 1 - $4 / 100; r7 = reserve($6)
+            w = w7; r = r7
+            if (fb >= 0) {
+                wf = 1 - fb / 100; rf = reserve($10)
+                if (wf < w) { w = wf; r = rf }
+            }
+            # keep は、見ている週枠のどれでも使った後に保護枠を残せるか。fresh は、使うと新しく保護枠を割る枠があるか。
             # 浮動小数の誤差で 90% が ΔH=0.10 を下回らないよう、比べるときに 1e-9 の余裕を持たせる
-            if (h + 1e-9 >= dh && w - dw + 1e-9 >= r) {
+            keep = (w7 - dw + 1e-9 >= r7); fresh = (w7 + 1e-9 >= r7 && w7 - dw + 1e-9 < r7)
+            if (fb >= 0) {
+                keep = keep && (wf - dw + 1e-9 >= rf)
+                fresh = fresh || (wf + 1e-9 >= rf && wf - dw + 1e-9 < rf)
+            }
+            if (h + 1e-9 >= dh && keep) {
                 d = w - r; if (d < 1e-6) d = 1e-6
                 s = ww * dw / d + dh / h
                 if (nname == "" || s < ns) { nname = $1; ns = s }
@@ -1251,7 +1265,7 @@ choose_of() {
                 # 先に、次の作業ぶんが残っているもの（H ≥ ΔH かつ W ≥ ΔW）を選ぶ。
                 # 次に、使っても新しく保護枠を割らないもの（W < R か W − ΔW ≥ R）を選ぶ。
                 # 保護枠を残しているコマンドの数を減らさないため（設計メモ §5）
-                k = ((h + 1e-9 >= dh && w + 1e-9 >= dw) ? 0 : 2) + ((w + 1e-9 >= r && w - dw + 1e-9 < r) ? 1 : 0)
+                k = ((h + 1e-9 >= dh && w + 1e-9 >= dw) ? 0 : 2) + (fresh ? 1 : 0)
                 s = ww * dw / w + dh / h
                 if (fname == "" || k < fk || (k == fk && s < fs)) { fname = $1; fk = k; fs = s }
             }
@@ -2127,22 +2141,29 @@ proc_field() {
 # そこで、claude の直後に権限の指定が続いている間だけ読み、ほかの語が出たらそこで読むのをやめる。
 # --permission-mode の値に空白を入れると claude が不正な値として起動を断るので、2語の形も読んでよい。
 # 権限の指定がほかのオプションの後ろにある起動は、権限を付けずに再開する（前より強い権限にはならない）。
+# 同じ指定が重なっていれば1つにまとめ、先に出たほうを残す（issue #40。alias の cam auto --dangerously-skip-permissions に
+# 同じ指定を足して開くと2つ並ぶ）。--permission-mode は、2語の形と = の形で値が同じなら同じ指定とみなす。値が違えば両方残す。
 perm_of_args() {
     local -a w=() out=()
-    local i t
+    local i t k seen=" "
     read -r -a w <<<"$1" || true
     for ((i = 1; i < ${#w[@]}; i++)); do
         t=${w[i]}
         case "$t" in
-            --dangerously-skip-permissions|--allow-dangerously-skip-permissions) out+=("$t") ;;
+            --dangerously-skip-permissions|--allow-dangerously-skip-permissions) k=$t ;;
             --permission-mode)
                 [[ "${w[i+1]:-}" =~ ^($RE_MODES)$ ]] || break
-                out+=("$t" "${w[i+1]}"); i=$((i + 1)) ;;
+                k="--permission-mode=${w[i+1]}" ;;
             --permission-mode=*)
                 [[ "${t#--permission-mode=}" =~ ^($RE_MODES)$ ]] || break
-                out+=("$t") ;;
+                k=$t ;;
             *) break ;;
         esac
+        if [[ "$seen" != *" $k "* ]]; then
+            seen+="$k "
+            if [[ "$t" == --permission-mode ]]; then out+=("$t" "${w[i+1]}"); else out+=("$t"); fi
+        fi
+        [[ "$t" == --permission-mode ]] && i=$((i + 1))
     done
     if [[ ${#out[@]} -eq 0 ]]; then echo '[]'; else printf '%s\n' "${out[@]}" | jq -R . | jq -sc .; fi
 }

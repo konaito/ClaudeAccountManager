@@ -11,9 +11,11 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # それに #77 の直し（解放の名前の変更と、sync_lock_stale の pid の読み直し）を重ねた cam は d92a9eed…ee5d。
 # それに #51（PR #83、60秒以内の使用率の控え）と #82（台帳を jq なしで読む、sync_plan と trust のサブシェルを減らす）を重ねた cam は ffcf21d7…caca6。
 # それに cam auto のセッションの名前（session_args。同期の部分は変えていない）を重ねた cam（7106bbb）は 59f14c72…b887。
-# 今の値は、それに #64〜#68 の直し（形の違う projects・githubRepoPaths、null の値、初回の控え、.cam-replaced、相対リンク、
-# ロックの trap）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=44c3beb621a378dfd48f26a8eb76dda26ecadf38a61a203652f8afbf82ae3ca8
+# それに #64〜#68 の直し（形の違う projects・githubRepoPaths、null の値、初回の控え、.cam-replaced、相対リンク、
+# ロックの trap）を重ねた cam（d5507de）は 44c3beb6…3ca8。main 側で #40（cam re の権限の指定の重なり）と
+# #61（choose_of の保護枠。同期の部分は変えていない）を重ねた cam（1414926）は 7467b59b…7156。
+# 今の値は、その2つを merge した cam のもの。cam を直したら、流し直す前にここを直す
+CAM_SHA_EXPECTED=0acffed927db411c50ec30768c4f021def0862da36592b89cb4751879ab7c5f4
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"
