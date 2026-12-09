@@ -106,8 +106,8 @@ echo "== S15"
 [[ ${PIPESTATUS[0]} == 0 ]] || bad "s15.sh が落ちた"
 
 echo
-echo "== 直った反例の再現（#72 で直った。0 を期待）"
-for r in S2-lockless-mcp-loss; do
+echo "== 直った反例の再現（#72・#70 で直った。0 を期待）"
+for r in S2-lockless-mcp-loss S17-home-git-root; do   # S17 は #70 で直した
     s="$ROOT/formal/repro/$r.sh"
     [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
     "$s" >"$ART/repro-$r.out" 2>&1; e=$?
@@ -118,7 +118,7 @@ done
 echo
 echo "== 反例の再現（不具合ありの 1 を期待）"
 for r in S5-fresh-ledger-rewrite S6-explicit-null-need S7-nonobject-githubRepoPaths S16-pin-indistinguishable \
-         S14-foreign-link-kept S14-relative-per-account-link S14-cam-replaced-in-master S17-home-git-root; do
+         S14-foreign-link-kept S14-relative-per-account-link S14-cam-replaced-in-master; do
     s="$ROOT/formal/repro/$r.sh"
     [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
     "$s" >"$ART/repro-$r.out" 2>&1; e=$?
