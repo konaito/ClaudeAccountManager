@@ -18,10 +18,12 @@ func logLine(_ text: String) {
 //   lit > 0        オンラインの画面に、CGDisplayIsActive が真で CGDisplayIsAsleep が偽のものがある
 //   !systemAsleep  NSWorkspace の willSleepNotification の後に、didWakeNotification が来ている
 // どちらかを満たさなければ更新を飛ばす。読み取りは画面が消えていても続ける。
+// 起きた通知から PowerWatch.settle 秒たつまで（waking）も更新を飛ばす（#34）。
 struct DisplayState {
     let online: Int
     let lit: Int
     let systemAsleep: Bool
+    var waking = false
 
     var awake: Bool { skipReason == nil }
 
@@ -29,23 +31,25 @@ struct DisplayState {
     var skipReason: String? {
         if lit == 0 { return "画面が消えている" }
         if systemAsleep { return "スリープに入った後で、起きた通知がまだ来ていない" }
+        if waking { return "起きた通知から \(Int(PowerWatch.settle)) 秒たっていない" }
         return nil
     }
 
     // ログへ残す生の値。更新を飛ばした行にも、更新を試した行にも添える
     var text: String {
-        "ついている画面 \(lit) 枚、オンラインの画面 \(online) 枚、スリープの通知 \(systemAsleep ? "あり（起きた通知はまだ）" : "なし")"
+        let power = systemAsleep ? "あり（起きた通知はまだ）" : waking ? "なし（起きた通知から \(Int(PowerWatch.settle)) 秒たっていない）" : "なし"
+        return "ついている画面 \(lit) 枚、オンラインの画面 \(online) 枚、スリープの通知 \(power)"
     }
 
     // 画面の一覧を取れないときは、ついていないものとして扱う
-    static func current(systemAsleep: Bool) -> DisplayState {
+    static func current(systemAsleep: Bool, waking: Bool) -> DisplayState {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var n: UInt32 = 0
         guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &n) == .success else {
-            return DisplayState(online: 0, lit: 0, systemAsleep: systemAsleep)
+            return DisplayState(online: 0, lit: 0, systemAsleep: systemAsleep, waking: waking)
         }
         let lit = ids.prefix(Int(n)).filter { CGDisplayIsActive($0) != 0 && CGDisplayIsAsleep($0) == 0 }.count
-        return DisplayState(online: Int(n), lit: lit, systemAsleep: systemAsleep)
+        return DisplayState(online: Int(n), lit: lit, systemAsleep: systemAsleep, waking: waking)
     }
 }
 
@@ -54,20 +58,60 @@ struct DisplayState {
 // 登録先は NSWorkspace.shared.notificationCenter（NotificationCenter.default には届かない）。
 // 起きた通知を取りこぼすと asleep が true のまま残り、CamBar を起動し直すまで更新を走らせない。
 // 通知を受けた時刻はログに残すので、pmset -g log と突き合わせられる。
+//
+// 起きた直後（#34）: 起きた通知の後は、次のタイマー（5分おき）まで読み取りが走らず、期限切れのコマンドの「不明」が
+// 残っていた（2026-12-03〜12-08 の実ログで、起きた通知から最初の更新まで 25〜134 秒）。
+// そこで、起きた通知から settle 秒は更新を走らせず（waking）、settle 秒たったら onSettled で読み取りを1回走らせる。
+// その間にスリープに入る通知か次の起きた通知が来たら、その回の onSettled は呼ばない（世代で見分ける）。
+// 通知センターと予約は差し替えられる（試験は tests/property/cambar の wakeSettleRunsOnePoll）。
 final class PowerWatch {
+    // 起きた通知から、更新を走らせてよいとするまでの秒数。2026-12-02〜12-08 の pmset -g log と
+    // WirelessRadioManagerd のログで、Wake から Wi-Fi がつながるまで 0.45〜1.83 秒（行の見つかった22回）、
+    // Wake から起きた通知まで 0〜3 秒（28回、秒の単位）だった。起きた通知の時点で Wi-Fi はほぼつながっている。
+    // DHCP と DNS まで通るかは1回しか見ていない（12-09、Wi-Fi が切れていない回）ので、測った最大の約5倍にした。
+    // 短すぎると更新が失敗して cam の10分の制限に入り、長すぎても「不明」が数秒長く残るだけなので、長い側に倒す。
+    static let settle: TimeInterval = 10
+
     private(set) var asleep = false
+    // 起きた通知から settle 秒たっていない
+    private(set) var waking = false
+    // 起きた通知から settle 秒たったときに呼ぶ。呼ぶのは schedule が呼ぶスレッド（既定は main）
+    var onSettled: (() -> Void)?
+    private var generation = 0
+    private let schedule: (TimeInterval, @escaping () -> Void) -> Void
     private var observers: [NSObjectProtocol] = []
 
-    init() {
-        let center = NSWorkspace.shared.notificationCenter
+    init(center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+         }) {
+        self.schedule = schedule
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.asleep = true
-            logLine("スリープに入る通知を受けた。起きた通知が来るまで、トークンの更新は走らせない")
+            self?.willSleep()
         })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.asleep = false
-            logLine("起きた通知を受けた")
+            self?.didWake()
         })
+    }
+
+    private func willSleep() {
+        generation += 1
+        asleep = true
+        waking = false
+        logLine("スリープに入る通知を受けた。起きた通知が来るまで、トークンの更新は走らせない")
+    }
+
+    private func didWake() {
+        generation += 1
+        let mine = generation
+        asleep = false
+        waking = true
+        logLine("起きた通知を受けた。\(Int(PowerWatch.settle)) 秒たったら読み取りを1回走らせる")
+        schedule(PowerWatch.settle) { [weak self] in
+            guard let self, self.generation == mine else { return }
+            self.waking = false
+            self.onSettled?()
+        }
     }
 }
 
@@ -216,10 +260,11 @@ private extension UInt8 {
     var isASCIIWhitespace: Bool { self == 0x20 || self == 0x0A || self == 0x0D || self == 0x09 }
 }
 
-// 確かめ用。CamBar --poll --display on|off|asleep
+// 確かめ用。CamBar --poll --display on|off|asleep|waking
 // メニューバーに何も出さず、アプリと同じ1回ぶんの読み取り（Cam.poll）を走らせ、届いた JSON を1件1行の要約で
 // 標準出力に出して終わる。ログは標準エラーに出る。画面の状態は引数で決め、本物の画面は見ない。
 //   on: 画面がついている   off: ついている画面が無い   asleep: 画面はついているが、スリープの通知の後
+//   waking: 画面はついていて起きた通知も来たが、そこから PowerWatch.settle 秒たっていない
 // 一時 HOME と CAM_TEST_* で差し替えた試験からだけ使う。走らせ方は tests/cambar_poll_test.sh にある。
 // CAM_BIN と CAM_TEST_KEYCHAIN が無ければ断る。CAM_BIN が無いと本物の ~/.cam/bin/cam を呼び、
 // CAM_TEST_KEYCHAIN が無いと cam が本物の Keychain を読んで、本物のアカウントの更新を走らせるため。
@@ -233,14 +278,15 @@ func pollPreview(_ args: [String]) -> Never {
         fail("CAM_BIN と CAM_TEST_KEYCHAIN が要る。--poll は試験用で、本物の cam と Keychain では走らせない")
     }
     guard args.count == 2, args[0] == "--display" else {
-        fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep")
+        fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep|waking")
     }
     let display: DisplayState
     switch args[1] {
     case "on": display = DisplayState(online: 1, lit: 1, systemAsleep: false)
     case "off": display = DisplayState(online: 1, lit: 0, systemAsleep: false)
     case "asleep": display = DisplayState(online: 1, lit: 1, systemAsleep: true)
-    default: fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep")
+    case "waking": display = DisplayState(online: 1, lit: 1, systemAsleep: false, waking: true)
+    default: fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep|waking")
     }
     do {
         try Cam.poll(display: display, allowRefresh: true) { usage in
