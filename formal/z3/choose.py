@@ -43,6 +43,15 @@ class Row:
         return And(self.st >= 0, self.st <= 2, Or(self.fb == -1, self.fb >= 0))
 
 
+def reserve(rw, now):
+    """保護枠 R（choose_of の reserve()）。リセット時刻が分からなければ RR"""
+    tw = If(rw > 0, (rw - now) / 3600, RH)
+    tw = If(tw < 0, RealVal(0), tw)
+    f = tw / RH
+    f = If(f > 1, RealVal(1), f)
+    return RR * f
+
+
 def model(rows, now):
     """choose_of（972〜1018行）の書き写し。返り値は辞書"""
     unknown = False
@@ -72,19 +81,20 @@ def model(rows, now):
         rname = If(take_r, IntVal(r.i), rname)
         rat = If(take_r, t, rat)
         usable = And(known, Not(limited))
-        # 989〜995行
+        # reserve() と、W・R の決め方（#61 の後の choose_of）
         h = 1 - r.p5 / 100
         w0 = 1 - r.p7 / 100
-        use_f = And(fb >= 0, 1 - fb / 100 < w0)
-        w = If(use_f, 1 - fb / 100, w0)
-        rw = If(use_f, r.rf, r.r7)
-        tw = If(rw > 0, (rw - now) / 3600, RH)
-        tw = If(tw < 0, RealVal(0), tw)
-        f = tw / RH
-        f = If(f > 1, RealVal(1), f)
-        res = RR * f
-        # 997〜1000行
-        normal = And(usable, h + EPS >= DH, w - DW + EPS >= res)
+        res7 = reserve(r.r7, now)
+        wf = 1 - fb / 100
+        resf = reserve(r.rf, now)
+        use_f = And(fb >= 0, wf < w0)
+        w = If(use_f, wf, w0)
+        res = If(use_f, resf, res7)
+        # keep: 見ている週枠のどれでも使った後に保護枠を残せる。fresh: 使うと新しく保護枠を割る枠がある（#61）
+        keep = And(w0 - DW + EPS >= res7, Or(fb < 0, wf - DW + EPS >= resf))
+        fresh = Or(And(w0 + EPS >= res7, w0 - DW + EPS < res7),
+                   And(fb >= 0, wf + EPS >= resf, wf - DW + EPS < resf))
+        normal = And(usable, h + EPS >= DH, keep)
         d = w - res
         d = If(d < DMIN, DMIN, d)
         sN = WW * DW / d + DH / h
@@ -93,8 +103,7 @@ def model(rows, now):
         ns = If(take_n, sN, ns)
         # 1006〜1008行
         fbk = And(usable, Not(normal))
-        k = If(And(h + EPS >= DH, w + EPS >= DW), IntVal(0), IntVal(2)) + \
-            If(And(w + EPS >= res, w - DW + EPS < res), IntVal(1), IntVal(0))
+        k = If(And(h + EPS >= DH, w + EPS >= DW), IntVal(0), IntVal(2)) + If(fresh, IntVal(1), IntVal(0))
         sF = WW * DW / w + DH / h
         take_f = And(fbk, Or(fname == -1, k < fk, And(k == fk, sF < fs)))
         fname = If(take_f, IntVal(r.i), fname)
@@ -102,7 +111,7 @@ def model(rows, now):
         fs = If(take_f, sF, fs)
         unknown = Or(unknown, unk)
         info.append(dict(unk=unk, known=known, limited=limited, usable=usable, normal=normal, fbk=fbk,
-                         h=h, w=w, w0=w0, res=res, d=d, sN=sN, sF=sF, k=k, t=t, bad=bad,
+                         h=h, w=w, w0=w0, wf=wf, res=res, res7=res7, resf=resf, d=d, sN=sN, sF=sF, k=k, t=t, bad=bad,
                          is_ok=is_ok, is_cached=is_cached))
     # END（1011〜1016行）。mode: 0=normal 1=fallback 2=unknown 3=none（名前あり） 4=none - 0
     mode = If(nname != -1, IntVal(0), If(fname != -1, IntVal(1), If(unknown, IntVal(2), If(rname != -1, IntVal(3), IntVal(4)))))
@@ -234,8 +243,9 @@ def main():
           Implies(same, And(*[Implies(info[i]["normal"], M2["info"][i]["normal"]) for i in range(N)])), rows + rows2, now)
     check("A10c Fable の週枠を見ないと、mode が使える（normal・fallback）から使えない（unknown・none）に変わらない",
           Implies(And(same, Or(mode == 0, mode == 1)), Or(M2["mode"] == 0, M2["mode"] == 1)), rows + rows2, now)
-    # A2b 見ている週枠のそれぞれで保護枠を残すか（README の目的の読み方）。全モデルの週枠を基準に検査する
+    # A2b 見ている週枠のそれぞれで保護枠を残すか（README の目的の読み方）。保護枠は、モデルと別に検査の側で書く
     a2b = []
+    a2c = []
     for b in range(N):
         r = rows[b]
         tw7 = If(r.r7 > 0, (r.r7 - now) / 3600, RH)
@@ -243,7 +253,12 @@ def main():
         f7 = If(tw7 / RH > 1, RealVal(1), tw7 / RH)
         res7 = RR * f7
         a2b.append(Implies(And(mode == 0, best == b), info[b]["w0"] - DW + EPS >= res7))
+        twf = If(r.rf > 0, (r.rf - now) / 3600, RH)
+        twf = If(twf < 0, RealVal(0), twf)
+        ff = If(twf / RH > 1, RealVal(1), twf / RH)
+        a2c.append(Implies(And(mode == 0, best == b, r.fb >= 0), (1 - r.fb / 100) - DW + EPS >= RR * ff))
     check("A2b normal で選ぶコマンドは、全モデルの週枠でも W7-ΔW >= R7（Fable を見るときも）", And(*a2b), rows, now)
+    check("A2c normal で選ぶコマンドは、Fable の週枠を見るとき Fable の週枠でも Wf-ΔW >= Rf", And(*a2c), rows, now)
     # A11 auto_refresh_targets（1531〜1534行）の行は choose_of が値を使えない行
     targets = [And(rows[k].expired, Not(Or(info[k]["is_ok"], And(info[k]["is_cached"], now - rows[k].at <= STALE)))) for k in range(N)]
     check("A11 auto_refresh_targets の行は、どれも choose_of が値を使えない行",
@@ -275,10 +290,11 @@ def main():
 
     bad = [n for n, v in results if v != "証明"]
     print(f"\n{len(results) - len(bad)}/{len(results)} 件が証明。証明でないもの: {bad}")
-    # 反例になると分かっているもの（issue #61）。これと違う結果になったら終了コード 1
-    expected = {n for n, _ in results if n.startswith(("A2b ", "A10b "))}
+    # 反例になると分かっているもの。A2b と A10b は #61 で、見ている週枠のそれぞれで保護枠を残す形にして直した。
+    # これと違う結果になったら終了コード 1
+    expected = set()
     if set(bad) == expected:
-        print("見込みどおり（反例は A2b と A10b だけ。issue #61）")
+        print("見込みどおり（反例は無い。A2b と A10b は issue #61 で直った）")
         return 0
     print("見込みと違う。見込みの反例:", sorted(expected))
     return 1

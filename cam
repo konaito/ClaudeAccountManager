@@ -43,33 +43,41 @@ SHARED_CONFIG_KEYS='["autoUpdates","theme","verbose","preferredNotifChannel","ed
 # 信頼済みでなければ true（trust_cwd の filter と同じ判定）
 TRUST_DEFS='
 def trust_needed($r): type == "object"
-    and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not);'
+    and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not);
+# cam trust（trust_write）が書く中身。書かないファイルでは empty を返す。projects か projects[$k] がオブジェクトでなく
+# （#64 の []）書けないファイルは、trust_write と同じく書かない。その後の同期が projects_obj で {} に置き換える
+def trust_add($r; $k): select(trust_needed($r)) | try (.projects[$k].hasTrustDialogAccepted = true) catch empty;'
 
 # 共通の値 $c（SYNC_PLAN が求める）を .claude.json に当てる jq の関数。変える必要のある所だけを書き換える。
-#   top: /config の項目。null は「既定（ファイルに無い）」なので消す
+#   top: /config の項目。null は「既定（ファイルに無い）」なので消す。明示的な null の値は「無い」と同じなので触らない（issue #66）
 #   lm:  projects[パス].mcpServers。null は消す。中身は順序によらず比べる
 #   ext: hasClaudeMdExternalIncludesApproved を true にするフォルダ
 #   gh:  githubRepoPaths のリポジトリごとのパスの並び。null は消す。違うリポジトリの分だけ置き換える
+# projects・projects[パス]・githubRepoPaths がオブジェクトでないファイル（例: []）は、SHARE_PLAN と同じく無いものとして読み、
+# 書くときだけ {} に置き換えてから書く（issue #64）。書かないときは置き換えない（置き換えると、SYNC_PLAN の need に
+# 入らないファイルの中身が変わる。S6）。projects_obj は sync_claude_json の信頼済みフォルダの書き込みでも使う
 SHARE_DEFS='
 def norm_m: if type == "object" and length > 0 then . else null end;
 def lmcur($p): ((.projects // {}) | if type == "object" then .[$p] else null end)
     | if type == "object" then (.mcpServers | norm_m) else null end;
+def projects_obj($p): .projects |= (if type == "object" then . else {} end)
+    | .projects[$p] |= (if type == "object" then . else {} end);
 def apply_share($c):
     reduce ($c.top | to_entries[]) as $e (.;
-        if $e.value == null then (if type == "object" and has($e.key) then del(.[$e.key]) else . end)
+        if $e.value == null then (if type == "object" and .[$e.key] != null then del(.[$e.key]) else . end)
         elif .[$e.key] == $e.value then . else .[$e.key] = $e.value end)
     | reduce ($c.lm | to_entries[]) as $e (.;
         if lmcur($e.key) == $e.value then .
         elif $e.value == null then del(.projects[$e.key].mcpServers)
-        else .projects[$e.key].mcpServers = $e.value end)
+        else projects_obj($e.key) | .projects[$e.key].mcpServers = $e.value end)
     | reduce $c.ext[] as $p (.;
         if ((.projects // {}) | if type == "object" then .[$p] else null end
             | if type == "object" then .hasClaudeMdExternalIncludesApproved else null end) == true then .
-        else .projects[$p].hasClaudeMdExternalIncludesApproved = true end)
+        else projects_obj($p) | .projects[$p].hasClaudeMdExternalIncludesApproved = true end)
     | reduce ($c.gh | to_entries[]) as $e (.;
         if ((.githubRepoPaths // {}) | if type == "object" then .[$e.key] else null end) == $e.value then .
         elif $e.value == null then del(.githubRepoPaths[$e.key])
-        else .githubRepoPaths[$e.key] = $e.value end);'
+        else .githubRepoPaths |= (if type == "object" then . else {} end) | .githubRepoPaths[$e.key] = $e.value end);'
 
 # ~/.claude の中身は、下の PER_ACCOUNT に当たるもの以外を全部リンクで共有する。
 # sessions も共有するので、どのアカウントのセッションからも ListAgents と SendMessage で互いが見える。
@@ -78,8 +86,10 @@ def apply_share($c):
 # Claude Code の lock（.oauth_refresh.lock とその .owner、mcp-refresh-*.lock、computer-use.lock、server.lock など）。
 # lock は mkdir/rmdir・unlink・rename で作っては消すので、sync の瞬間にあった実体へのリンクは残骸になり、
 # 例えば .oauth_refresh.lock がリンクだと rmdir が ENOTDIR で失敗し、アクセストークンが更新されなくなる。
+# .cam-replaced は、cam がプロファイルの実体を ~/.claude へ移すときに、同じ名前のものを残す置き場（adopt）。
+# プロファイルごとのものなので共有しない。~/.claude に .cam-replaced があっても、取り込まず、リンクも張らない（issue #67）。
 PER_ACCOUNT=(.claude.json .credentials.json mcp-needs-auth-cache.json backups '*.lock' '*.lock.*'
-             'policy-limits.json*' 'remote-settings.json*' '*.bak' '*.bak-*' '*.tmp.*' .DS_Store)
+             'policy-limits.json*' 'remote-settings.json*' '*.bak' '*.bak-*' '*.tmp.*' .DS_Store .cam-replaced)
 # Claude Code が起動後に作るフォルダ。~/.claude に先に作っておき、プロファイルに実体ができる前にリンクを張る。
 RUNTIME_DIRS=(sessions session-env shell-snapshots teams tasks todos jobs ide debug paste-cache telemetry cache)
 
@@ -133,14 +143,22 @@ link_master() {
 
 # PER_ACCOUNT に当たる名前で、~/.claude を指すリンクがプロファイルにあれば消す（前の版の cam が張ったもの）。
 # 消すのはリンクだけで、実体のファイルやフォルダは残す。~/.claude の外を指すリンクも残す。
+# 相対パスのリンク（例: ../../../.claude/foo.lock）と、HOME の書き方が違うリンク（/var と /private/var）も、
+# 指す先のフォルダを物理パスに直して ~/.claude と比べる（issue #68）。lock は消えていることが多いので、指す先そのものでなく
+# 指す先のフォルダを直す
 unlink_per_account() {
-    local dir="$1" p f t
+    local dir="$1" p f t td md=""
     for p in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
         [[ -L "$p" ]] || continue
         f=${p##*/}
         per_account "$f" || continue
         t=$(readlink "$p")
-        [[ "$t" == "$MASTER/"* ]] || continue
+        if [[ "$t" != "$MASTER/"* ]]; then
+            [[ "$t" == /* ]] || t="$dir/$t"
+            td=$(cd "${t%/*}" 2>/dev/null && pwd -P) || continue
+            [[ -n "$md" ]] || md=$(cd "$MASTER" 2>/dev/null && pwd -P) || continue
+            [[ "$td" == "$md" || "$td" == "$md/"* ]] || continue
+        fi
         rm -f "$p"
         echo "cam: $(basename "$dir")/$f はアカウントごとに分けるので、$t へのリンクを消しました" >&2
     done
@@ -174,7 +192,11 @@ adopt() {
             fi
         done
         shopt -u nullglob dotglob
-        rmdir "$src"
+        # 移している間に中へ何かができたら、消さずに次の sync でやり直す（止まると、残りの名前にリンクを張らないまま起動する。issue #67）
+        if ! rmdir "$src" 2>/dev/null; then
+            echo "cam: $(basename "$dir")/$f の中身を移しきれませんでした（次の sync でやり直します）" >&2
+            return 0
+        fi
     else
         mkdir -p "$keep"
         mv "$src" "$keep/"
@@ -281,6 +303,12 @@ sync_all_claude_json() {
     for ((i = 0; i < 50; i++)); do
         if mkdir "$lock" 2>/dev/null; then
             got=1
+            # 途中で cam が止まっても（set -e、合図）、ロックを残さない（issue #64。残ると次の同期が古いロックとして消すまで待つ）
+            SYNC_LOCK_HELD="$lock"
+            # EXIT の trap は1つしか持てないので、cam sync <名前> --trust（cmd_sync）の信頼の書き込みもここで続けて呼ぶ（issue #84）
+            trap 'sync_lock_release_held; trust_separately' EXIT
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
             printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
             break
         fi
@@ -289,7 +317,7 @@ sync_all_claude_json() {
     # 書き込みは if の条件の外で行う（条件の中では set -e が効かず、書き損じた一時ファイルで置き換えうる）
     local fresh=0
     [[ -f "$self/.claude.json" ]] || fresh=1
-    if sync_plan_v "$got" "$got" "$fresh"; then
+    if sync_plan_v "$got" "$got" "$fresh" "$self/.claude.json"; then
         apply_sync_plan "$self" "$got" "$PLAN"
     else
         # 読めないファイルがあるときは、前の版と同じく1つずつ読んで同期する
@@ -297,8 +325,20 @@ sync_all_claude_json() {
         if [[ $got == 1 ]]; then adopt_profile_mcp; fi
         sync_each_claude_json "$self"
     fi
-    if [[ $got == 1 ]]; then sync_lock_release "$lock"; fi
+    if [[ $got == 1 ]]; then
+        sync_lock_release_held; trap - EXIT INT TERM
+        # 信頼をまだ書いていなければ、cmd_sync の EXIT の trap に戻す
+        if [[ -n "$TRUST_KEY" ]]; then trap trust_separately EXIT; fi
+    fi
     return 0
+}
+
+# 持っているロック（SYNC_LOCK_HELD）を手放す。EXIT の trap からも呼ぶ。中の pid が自分でなければ触らない（sync_lock_release）
+SYNC_LOCK_HELD=""
+sync_lock_release_held() {
+    [[ -n "$SYNC_LOCK_HELD" ]] || return 0
+    sync_lock_release "$SYNC_LOCK_HELD"
+    SYNC_LOCK_HELD=""
 }
 
 # 起動するプロファイルは .claude.json がまだ無くても作る（初めての起動）。ほかはログイン済みのものだけ
@@ -330,10 +370,10 @@ SYNC_PLAN='
      reduce $ps[] as $p ({}; . + ($p.v | (.mcpServers // {})
          | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))))
    else {} end) as $add
-| ([$all[].v | [.projects // {} | to_entries[] | select(.value.hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t0
+| ([$all[].v | [.projects // {} | objects | to_entries[] | select(.value | objects | .hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t0
 # cam sync <名前> --trust（issue #84）のときは、cam trust が書くファイル（範囲 $tr のどこも信頼済みでないもの）を $tn に出す。
 # 前の版の起動用コマンドは cam trust の後に cam sync を呼んだので、cam trust がどれかに書けば、書く先 $tk は信頼済みフォルダの和に入った
-| (if $tk == "" then [] else [$all[] | select(.v | trust_needed($tr)) | .f] end) as $tn
+| (if $tk == "" then [] else [$all[] | select(.v | [trust_add($tr; $tk)] | length > 0) | .f] end) as $tn
 | (if ($tn | length) > 0 then ($t0 + [$tk] | unique) else $t0 end) as $t
 | ($m | tojson) as $mj
 | (if $share == 1 then share_plan($all) else null end) as $sh
@@ -351,7 +391,8 @@ SYNC_PLAN='
       | if $c == null then ($m != null or ($t | length) > 0 or ($sh != null and ($sh.need | index($f)) != null))
         elif ($c | type) != "object" then error("not an object")
         else (($m != null and (($c | has("mcpServers") | not) or ($c.mcpServers | tojson) != $mj))
-              or any($t[]; $c.projects[.].hasTrustDialogAccepted != true)
+              or any($t[]; . as $p | $c.projects | if type == "object" then .[$p] else null end
+                  | if type == "object" then .hasTrustDialogAccepted else null end | . != true)
               or ($sh != null and ($sh.need | index($f)) != null))
         end) | .f),
   # 大元は、共通の値を書くときと、cam trust の書き込みが要るとき（$tn）に出す
@@ -369,6 +410,12 @@ def topof: . as $v | reduce $keys[] as $k ({}; if ($v | has($k)) and $v[$k] != n
 def lmof: (.projects // {}) | if type == "object"
     then [to_entries[] | select(.value | type == "object") | {key, value: (.value.mcpServers | norm_m)} | select(.value != null)] | from_entries
     else {} end;
+# 控えの files。この同期の後にオブジェクトになっているファイルを、次の同期の SHARE_PLAN と同じ並び（大元が先、あとは名前の順）で出す。
+# 初めての起動（$fresh）では、起動するプロファイルの .claude.json（$selfpj）は計画の後に作るので、ここで足す（issue #65）。
+# 足さないと、次の同期で files が1つ増え、何も変わっていないのに控えを書き直す
+def ledger_files($fs):
+    ($fs + (if $fresh == 1 and $selfpj != "" then [$selfpj] else [] end)) as $f
+    | [$f[] | select(. == $master)] + ([$f[] | select(. != $master)] | unique);
 def share_plan($all):
     ($mts | split("\n") | map(tonumber? // 0)) as $mt
     | [$all | to_entries[] | select(.value.v | type == "object")
@@ -376,7 +423,8 @@ def share_plan($all):
        | . + {top: (.v | topof), lm: (.v | lmof),
               ext: ([.v.projects // {} | objects | to_entries[]
                      | select(.value | objects | .hasClaudeMdExternalIncludesApproved == true) | {key: .key, value: true}] | from_entries),
-              gh: (.v.githubRepoPaths | if type == "object" then . else {} end)}
+              # 値が null の鍵は「無い」と同じにする（apply_share は null の値を変えないので、need に入れない。issue #66）
+              gh: (.v.githubRepoPaths | if type == "object" then with_entries(select(.value != null)) else {} end)}
        | del(.v)] as $objs
     | ($ledger | try fromjson catch null | if type == "object" then . else null end) as $l
     | (if $l == null then ($objs | map(.f)) else ($l.files | if type == "array" then map(strings) else [] end) end) as $known
@@ -422,7 +470,7 @@ def share_plan($all):
         or any($lmc | keys[]; . as $p | [$ko[] | .lm[$p] | select(. != $ll[$p])] | unique | length > 1)
         or ($l != null and any($ghc | keys[]; . as $r | [$ko[] | .gh[$r] | select(. != $lg[$r])] | unique | length > 1)))) as $conflict
     | {c: {top: $topc, lm: $lmc, ext: $ext, gh: $ghc}, need: $need, conflict: $conflict,
-       ledger: ({files: ($objs | map(.f)), top: $top, lm: $lm, gh: $gh} | tojson)};
+       ledger: ({files: ledger_files($objs | map(.f)), top: $top, lm: $lm, gh: $gh} | tojson)};
 # settings.json の model（issue #45）。/model で既定を選ぶと model が消え、アカウントごとの /model の保存が効いてしまう。
 # model が無ければ、Claude Code の既定のモデル（公開カタログの控えの global_default）を書き、書いた値を MODEL_PIN に控える。
 # model が控えと同じなら cam が書いたものなので、既定が変わったら追う。控えと違えば本人が選んだものなので、控えを消して触らない。
@@ -461,6 +509,7 @@ ledger_v() {
 # SYNC_PLAN を走らせる。$1 が 1 なら取り込む MCP も求める（大元が無いときは求めない）。
 # $2 が 1 なら共通の値（/config の項目、ローカル MCP など）と settings.json の model も求める（ロックを取れたときだけ）。
 # $3 が 1 なら、起動するプロファイルの .claude.json がまだ無い（初めての起動）ので、書くファイルが無くても共通の値を出す。
+# $4 は起動するプロファイルの .claude.json のパス。初めての起動では、これを控えの files に足す（issue #65。省くと足さない）。
 # 読めない .claude.json があれば失敗する。settings.json・カタログの控え・控えのファイルは文字列で渡し、読めなければ無いものとして扱う
 # sync_plan は計画を出力する。cam の中では、サブシェルを作らないよう sync_plan_v で PLAN に入れる（issue #82）。
 # PLAN は $(sync_plan ...) と同じ文字列（最後の改行を除いたもの）になる
@@ -470,12 +519,14 @@ sync_plan() {
     printf '%s\n' "$PLAN"
 }
 sync_plan_v() {
-    local adopt="$1" share="${2:-0}" fresh="${3:-0}" ledger='[]' f mts="" cat=/dev/null sl=/dev/null st=/dev/null pin=/dev/null
+    local adopt="$1" share="${2:-0}" fresh="${3:-0}" selfpj="${4:-}" ledger='[]' f mts="" cat=/dev/null sl=/dev/null st=/dev/null pin=/dev/null
     local -a files=()
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
         [[ -f "$f" ]] && files+=("$f")
     done
-    [[ ${#files[@]} -gt 0 ]] || return 1
+    # .claude.json がどこにも無くても、初めての起動なら計画を立てる（起動するプロファイルを作り、控えを書く）。
+    # 1つずつの同期に任せると控えを書かず、2回目の同期で初めて書く（issue #65、S5）
+    [[ ${#files[@]} -gt 0 || ( $fresh == 1 && -n "$selfpj" ) ]] || return 1
     [[ -f "$MASTER_JSON" ]] || adopt=0
     if [[ $adopt == 1 ]]; then
         ledger_v || ledger=$(jq -c 'if type == "array" then . else [] end' "$MCP_LEDGER" 2>/dev/null) || ledger='[]'
@@ -495,10 +546,10 @@ sync_plan_v() {
     local out i
     for i in 1 2; do
         out=$(jq -n -r --arg master "$MASTER_JSON" --argjson adopt "$adopt" --argjson l "$ledger" --argjson n "${#files[@]}" \
-            --argjson share "$share" --argjson fresh "$fresh" --argjson keys "$SHARED_CONFIG_KEYS" --arg mts "$mts" \
+            --argjson share "$share" --argjson fresh "$fresh" --arg selfpj "$selfpj" --argjson keys "$SHARED_CONFIG_KEYS" --arg mts "$mts" \
             --rawfile ledger "$sl" --rawfile settings "$st" --rawfile catalog "$cat" --rawfile pin "$pin" \
             --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" \
-            "$TRUST_DEFS $SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" "${files[@]}" </dev/null 2>/dev/null) || return 1
+            "$TRUST_DEFS $SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" ${files[@]+"${files[@]}"} </dev/null 2>/dev/null) || return 1
         [[ $'\n'"$out"$'\n' == *$'\n'mtimes$'\n'* && -z "$mts" ]] || break
         # 変更時刻（秒、小数あり）
         mts=$(stat -f '%Fm' "${files[@]}" 2>/dev/null) || return 1
@@ -516,7 +567,7 @@ apply_sync_plan() {
         if [[ "$add" != '{}' ]]; then
             if adopt_write_master "$add"; then
                 # 取り込んだ後の大元を読み直してから、配るものを決める
-                if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)"; then
+                if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)" "$self/.claude.json"; then
                     trust_separately
                     write_ledger_from_master
                     sync_each_claude_json "$self"
@@ -679,7 +730,7 @@ trusted_dirs() {
     local f
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
         [[ -f "$f" ]] || continue
-        jq -c '[.projects // {} | to_entries[] | select(.value.hasTrustDialogAccepted == true) | .key]' "$f" 2>/dev/null || true
+        jq -c '[.projects // {} | objects | to_entries[] | select(.value | objects | .hasTrustDialogAccepted == true) | .key]' "$f" 2>/dev/null || true
     done | jq -sc 'add // [] | unique'
 }
 
@@ -722,11 +773,11 @@ sync_claude_json() {
         new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" \
             --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" --argjson had "$had" "$TRUST_DEFS $SHARE_DEFS"'
             ($l | try fromjson catch [] | if type == "array" then . else [] end) as $l
-            | (if $tk != "" and $had == 1 and trust_needed($tr) then .projects[$tk].hasTrustDialogAccepted = true else . end)
+            | (if $tk != "" and $had == 1 then (. as $o | [trust_add($tr; $tk)] | if length > 0 then .[0] else $o end) else . end)
             | (if $m == null then .
                else .mcpServers = ((.mcpServers // {} | if type == "object" then . else {} end
                    | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))) + $m) end)
-            | reduce $t[] as $p (.; .projects[$p].hasTrustDialogAccepted = true)
+            | reduce $t[] as $p (.; projects_obj($p) | .projects[$p].hasTrustDialogAccepted = true)
             | if $c == null then . else apply_share($c) end' <<<"$cur")
         [[ "$new" == "$cur" && $had == 1 ]] && return 0
         rc=0
@@ -1231,8 +1282,10 @@ fallback_of() {
 # 使える: 5時間枠も7日枠も 100% 未満で、Fable の週枠も 100% 未満。使用率が取れず控えも無いコマンドは候補にしない。
 # Fable の週枠（9列目）が分からない（- か列が無い）コマンドは、Fable の週枠では外さない。
 # 起動するモデルが Fable でないコマンドは、mask_fable で9列目を - にして渡す（issue #43）。
-# Fable の週枠を見るときは、Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする。
-# 起動するモデルが Fable なので、先に尽きるほうの週枠で保護枠を残す（issue #41）。
+# Fable の週枠を見るときは、Fable の週枠の残りが全モデルの週枠の残りより少なければ、そちらを W にする（issue #41）。
+# W はスコアだけに使う。通常候補にするか、保護枠を使う候補の中で新しく保護枠を割るかは、見ている週枠のそれぞれで
+# その枠のリセット時刻から保護枠を決めて見る（issue #61）。Fable で使った量は全モデルの週枠にも数えられるので、
+# 残りの少ないほうの枠だけで決めると、もう一方の枠の保護枠を割ることがある。
 # 控え（cached）の値は、取った時刻が STALE_SECONDS 以内なら取れた値と同じに扱い、それより古ければ
 # 使用率の分からないコマンドとして扱う。同じスコアならコマンド順で先のほう。
 # CAM_TEST_NOW で今の時刻（epoch 秒）を差し替えられる（選び方を試す用）。
@@ -1253,16 +1306,28 @@ choose_of() {
             if (!bad && (rname == "" || t < rat)) { rname = $1; rat = t }
             next
         }
-        {
-            h = 1 - $3 / 100; w = 1 - $4 / 100; rw = $6
-            if (fb >= 0 && 1 - fb / 100 < w) { w = 1 - fb / 100; rw = $10 }
-            # 7日枠のリセット時刻が分からないときは、保護枠をいちばん大きくする
+        # reserve(リセット時刻) は保護枠 R。7日枠のリセット時刻が分からないときは、保護枠をいちばん大きくする
+        function reserve(rw,   tw, f) {
             tw = (rw > 0) ? (rw - now) / 3600 : rh
             if (tw < 0) tw = 0
             f = tw / rh; if (f > 1) f = 1
-            r = rr * f
+            return rr * f
+        }
+        {
+            h = 1 - $3 / 100; w7 = 1 - $4 / 100; r7 = reserve($6)
+            w = w7; r = r7
+            if (fb >= 0) {
+                wf = 1 - fb / 100; rf = reserve($10)
+                if (wf < w) { w = wf; r = rf }
+            }
+            # keep は、見ている週枠のどれでも使った後に保護枠を残せるか。fresh は、使うと新しく保護枠を割る枠があるか。
             # 浮動小数の誤差で 90% が ΔH=0.10 を下回らないよう、比べるときに 1e-9 の余裕を持たせる
-            if (h + 1e-9 >= dh && w - dw + 1e-9 >= r) {
+            keep = (w7 - dw + 1e-9 >= r7); fresh = (w7 + 1e-9 >= r7 && w7 - dw + 1e-9 < r7)
+            if (fb >= 0) {
+                keep = keep && (wf - dw + 1e-9 >= rf)
+                fresh = fresh || (wf + 1e-9 >= rf && wf - dw + 1e-9 < rf)
+            }
+            if (h + 1e-9 >= dh && keep) {
                 d = w - r; if (d < 1e-6) d = 1e-6
                 s = ww * dw / d + dh / h
                 if (nname == "" || s < ns) { nname = $1; ns = s }
@@ -1271,7 +1336,7 @@ choose_of() {
                 # 先に、次の作業ぶんが残っているもの（H ≥ ΔH かつ W ≥ ΔW）を選ぶ。
                 # 次に、使っても新しく保護枠を割らないもの（W < R か W − ΔW ≥ R）を選ぶ。
                 # 保護枠を残しているコマンドの数を減らさないため（設計メモ §5）
-                k = ((h + 1e-9 >= dh && w + 1e-9 >= dw) ? 0 : 2) + ((w + 1e-9 >= r && w - dw + 1e-9 < r) ? 1 : 0)
+                k = ((h + 1e-9 >= dh && w + 1e-9 >= dw) ? 0 : 2) + (fresh ? 1 : 0)
                 s = ww * dw / w + dh / h
                 if (fname == "" || k < fk || (k == fk && s < fs)) { fname = $1; fk = k; fs = s }
             }
@@ -2147,22 +2212,29 @@ proc_field() {
 # そこで、claude の直後に権限の指定が続いている間だけ読み、ほかの語が出たらそこで読むのをやめる。
 # --permission-mode の値に空白を入れると claude が不正な値として起動を断るので、2語の形も読んでよい。
 # 権限の指定がほかのオプションの後ろにある起動は、権限を付けずに再開する（前より強い権限にはならない）。
+# 同じ指定が重なっていれば1つにまとめ、先に出たほうを残す（issue #40。alias の cam auto --dangerously-skip-permissions に
+# 同じ指定を足して開くと2つ並ぶ）。--permission-mode は、2語の形と = の形で値が同じなら同じ指定とみなす。値が違えば両方残す。
 perm_of_args() {
     local -a w=() out=()
-    local i t
+    local i t k seen=" "
     read -r -a w <<<"$1" || true
     for ((i = 1; i < ${#w[@]}; i++)); do
         t=${w[i]}
         case "$t" in
-            --dangerously-skip-permissions|--allow-dangerously-skip-permissions) out+=("$t") ;;
+            --dangerously-skip-permissions|--allow-dangerously-skip-permissions) k=$t ;;
             --permission-mode)
                 [[ "${w[i+1]:-}" =~ ^($RE_MODES)$ ]] || break
-                out+=("$t" "${w[i+1]}"); i=$((i + 1)) ;;
+                k="--permission-mode=${w[i+1]}" ;;
             --permission-mode=*)
                 [[ "${t#--permission-mode=}" =~ ^($RE_MODES)$ ]] || break
-                out+=("$t") ;;
+                k=$t ;;
             *) break ;;
         esac
+        if [[ "$seen" != *" $k "* ]]; then
+            seen+="$k "
+            if [[ "$t" == --permission-mode ]]; then out+=("$t" "${w[i+1]}"); else out+=("$t"); fi
+        fi
+        [[ "$t" == --permission-mode ]] && i=$((i + 1))
     done
     if [[ ${#out[@]} -eq 0 ]]; then echo '[]'; else printf '%s\n' "${out[@]}" | jq -R . | jq -sc .; fi
 }

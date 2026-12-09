@@ -323,6 +323,19 @@ check "権限: 付けないときはそう出す" "$(err_has "権限の指定な
 perm_case "指定なしの表示" "claude --model haiku" "--resume $S1"
 check "権限: 付けないときはそう出す" "$(err_has "権限の指定なし")" "1"
 
+# 15-2. 同じ権限の指定が重なっていれば、記録するときに1つにまとめる（#40）。
+# alias の cam auto --dangerously-skip-permissions に同じ指定を足して開くと、claude の引数に同じ指定が2つ並ぶ。
+# --permission-mode は、2語の形と = の形で同じ値なら同じ指定とみなし、先に出たほうを残す。値が違えば両方残す
+perm_case "同じ指定が2つなら1つにする" "claude --dangerously-skip-permissions --dangerously-skip-permissions" "--dangerously-skip-permissions --resume $S1"
+check "権限の重なり: 記録の perm も1つ" "$(jq -c '.perm' "$HOME/.cam/re/ttys001")" '["--dangerously-skip-permissions"]'
+check "権限の重なり: 起動の前の行も1つ" "$(err_has "権限の指定: --dangerously-skip-permissions）")" "1"
+perm_case "間に別の指定を挟んでも1つにする" \
+    "claude --dangerously-skip-permissions --permission-mode plan --dangerously-skip-permissions --model haiku" \
+    "--dangerously-skip-permissions --permission-mode plan --resume $S1"
+perm_case "--permission-mode の同じ値を1つにする" "claude --permission-mode plan --permission-mode plan" "--permission-mode plan --resume $S1"
+perm_case "--permission-mode の2語と = の同じ値を1つにする" "claude --permission-mode=plan --permission-mode plan" "--permission-mode=plan --resume $S1"
+perm_case "--permission-mode の違う値は両方残す" "claude --permission-mode plan --permission-mode acceptEdits" "--permission-mode plan --permission-mode acceptEdits --resume $S1"
+
 # 16. 記録のファイルに権限の指定でない語があっても、claude には渡さない
 setup
 open_session 200 "$S1" "claude"
@@ -447,6 +460,8 @@ auto_perm_case "--permission-mode bypassPermissions" --permission-mode bypassPer
 auto_perm_case "--permission-mode=plan" --permission-mode=plan --model opus
 auto_perm_case "--allow-dangerously-skip-permissions --permission-mode acceptEdits" \
     --allow-dangerously-skip-permissions --permission-mode acceptEdits "fix the bug"
+# alias の cam auto --dangerously-skip-permissions に同じ指定を足して開いた形（#40）
+auto_perm_case "--dangerously-skip-permissions" --dangerously-skip-permissions --dangerously-skip-permissions
 
 check "偽の claude は1回も呼ばれていない" "$([[ -e "$tmp/claude-called" ]] && echo called || echo none)" "none"
 

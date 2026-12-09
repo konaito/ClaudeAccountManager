@@ -23,25 +23,16 @@ fi
 
 echo
 echo "== 判定（既知の反例と照らす）"
-# sweep: 出てよい落ち方。S5 は初めての起動の直後の控えの書き直し、S6 は明示的な null
+# sweep: 出てよい落ち方は無い。#64〜#66 の前は、S5（初めての起動の直後の控えの書き直し）、S6（null の扱い）、
+# gh の EXIT1:5・EXIT2:5・S7・S8・S8m（オブジェクトでない githubRepoPaths で止まる）を許していた
 for g in mcp trust top lm gh ext model; do
     f="$ART/results-$g.jsonl"
     [[ -f "$f" ]] || { bad "$g: 結果が無い"; continue; }
     want=$(cd "$ROOT" && uv run --quiet python formal/sync/gen.py "$g" | wc -l | tr -d ' ')
     have=$(wc -l <"$f" | tr -d ' ')
     [[ "$have" == "$want" ]] || bad "$g: 結果 $have 行、ケース $want 件"
-    case "$g" in
-        # EXIT2:5 は、1回目が S7 の jq の失敗で止まって残したロックを、2回目が pid の無いプロセスのロックとしてすぐ消し（#55）、
-        # 同じ失敗でもう一度止まるもの。前の版は1分待つ間ロック無しで進み、共通の項目を飛ばしていたので 0 で終わっていた
-        gh) allow='. != "S6" and (startswith("EXIT1:5") | not) and (startswith("EXIT2:5") | not) and . != "S7" and . != "S8" and . != "S8m"' ;;
-        top) allow='. != "S5:.cam/shared-config.json" and . != "S6"' ;;
-        *) allow='. != "S5:.cam/shared-config.json"' ;;
-    esac
-    unexpected=$(jq -r ".fails[] | select($allow)" "$f" | sort | uniq -c)
+    unexpected=$(jq -r ".fails[]" "$f" | sort | uniq -c)
     [[ -z "$unexpected" ]] || bad "$g: 想定外の落ち方: $unexpected"
-    # S5 は初めての起動（fresh）のケースだけで落ちる
-    s5x=$(jq -c 'select((.fails | index("S5:.cam/shared-config.json")) != null and .fresh == false)' "$f" | wc -l | tr -d ' ')
-    [[ "$s5x" == 0 ]] || bad "$g: 初めての起動でないのに S5 が落ちた（$s5x 件）"
     printf '   %-6s %5s 件  S5 %4s 件  S6 %4s 件  取り込み %4s 件  初めての起動 %4s 件  書いた %4s 件\n' "$g" "$have" \
         "$(jq -c 'select(.fails | index("S5:.cam/shared-config.json"))' "$f" | wc -l | tr -d ' ')" \
         "$(jq -c 'select(.fails | index("S6"))' "$f" | wc -l | tr -d ' ')" \
@@ -49,41 +40,20 @@ for g in mcp trust top lm gh ext model; do
         "$(jq -c 'select(.fresh == true)' "$f" | wc -l | tr -d ' ')" \
         "$(jq -c 'select((.w | length) > 0)' "$f" | wc -l | tr -d ' ')"
 done
-# 落ち方ごとに、出てよい入力に限られているかを検算する（ケースの中身は gen.py で作り直して突き合わせる）
-#   top の S6: 共通の項目に明示的な null がある
-#   gh の S6: githubRepoPaths に値が null の鍵がある
-#   gh の EXIT1:5・S7・S8・S8m: githubRepoPaths がオブジェクトでないファイルがある
-chk() {  # chk <生成> <落ち方の jq 条件> <入力の jq 条件> <説明>
-    local g="$1" f="$ART/results-$1.jsonl" n
-    [[ -f "$f" ]] || return 0
-    n=$(cd "$ROOT" && uv run --quiet python formal/sync/gen.py "$g" | jq -s --slurpfile r "$f" "
-        (map({key: .id, value: ($3)}) | from_entries) as \$c
-        | [\$r[] | select(($2) and (\$c[.id] | not))] | length")
-    [[ "$n" == 0 ]] || bad "$g: $4 以外で落ちた（$n 件）"
-}
-nul='[.files[] | select(. != null) | has("theme") and .theme == null] | any'
-rnull='[.files[] | select(. != null) | .githubRepoPaths | objects | has("r") and .r == null] | any'
-nonobj='[.files[] | select(. != null) | has("githubRepoPaths") and (.githubRepoPaths | type) != "object"] | any'
-chk top '.fails | index("S6") != null' "$nul" "明示的な null"
-chk gh '.fails | index("S6") != null' "$rnull" "githubRepoPaths の null の値"
-chk gh '.fails | any(startswith("EXIT") or . == "S7" or . == "S8" or . == "S8m")' "$nonobj" "オブジェクトでない githubRepoPaths"
 # model: S16 を書き換えた件数（既知の場合を除く）
 if [[ -f "$ART/results-model.jsonl" ]]; then
     echo "   model: model を書いた $(jq -c 'select(.wrote_model)' "$ART/results-model.jsonl" | wc -l | tr -d ' ') 件、うち控えと同じ（既知の制限）$(jq -c 'select(.wrote_model and .known)' "$ART/results-model.jsonl" | wc -l | tr -d ' ') 件"
 fi
 
-# links: 出てよい落ち方。別の場所を指すリンクが残る、PER_ACCOUNT の相対リンクが残る、~/.claude に .cam-replaced があると止まる
+# links: 出てよい落ち方は、プロファイルに元からある外を指すリンクが残る（S14-kept-link）だけ。#69 で意図どおりと決めた。
+# #67・#68 の前は、PER_ACCOUNT の相対リンクが残る（S14-pa-link）と、~/.claude に .cam-replaced があると止まるのも許していた
 f="$ART/results-links.jsonl"
 if [[ -f "$f" ]]; then
-    unexpected=$(jq -r 'select(.name != ".cam-replaced" or .master == "absent" or (.profile | IN("file", "dir") | not)) | .fails[] | select(startswith("S14-kept-link:") or startswith("S14-pa-link:") | not)' "$f" | sort | uniq -c)
+    unexpected=$(jq -r '.fails[] | select(startswith("S14-kept-link:") | not)' "$f" | sort | uniq -c)
     [[ -z "$unexpected" ]] || bad "links: 想定外の落ち方: $unexpected"
-    s13=$(jq -c 'select(.fails | index("S13"))' "$f" | wc -l | tr -d ' ')
-    [[ "$s13" == 0 ]] || bad "links: S13（実体が消えた）が $s13 件"
-    pa=$(jq -c 'select(any(.fails[]; startswith("S14-pa-link:")) and .profile != "link-master-relative")' "$f" | wc -l | tr -d ' ')
-    [[ "$pa" == 0 ]] || bad "links: 相対リンク以外で PER_ACCOUNT のリンクが残った（$pa 件）"
     kept=$(jq -c 'select(any(.fails[]; startswith("S14-kept-link:")) and .profile != "link-elsewhere")' "$f" | wc -l | tr -d ' ')
-    [[ "$kept" == 0 ]] || bad "links: 元がリンクでないのに S14-kept-link（$kept 件）"
-    echo "   links  $(wc -l <"$f" | tr -d ' ') 件  S14-kept-link $(jq -c 'select(any(.fails[]; startswith("S14-kept-link:")))' "$f" | wc -l | tr -d ' ') 件  S14-pa-link $(jq -c 'select(any(.fails[]; startswith("S14-pa-link:")))' "$f" | wc -l | tr -d ' ') 件  .cam-replaced で止まる $(jq -c 'select(.name == ".cam-replaced" and any(.fails[]; startswith("EXIT")))' "$f" | wc -l | tr -d ' ') 件"
+    [[ "$kept" == 0 ]] || bad "links: 元が外を指すリンクでないのに S14-kept-link（$kept 件）"
+    echo "   links  $(wc -l <"$f" | tr -d ' ') 件  S14-kept-link（意図どおり）$(jq -c 'select(any(.fails[]; startswith("S14-kept-link:")))' "$f" | wc -l | tr -d ' ') 件"
 else
     bad "links: 結果が無い"
 fi
@@ -106,8 +76,10 @@ echo "== S15"
 [[ ${PIPESTATUS[0]} == 0 ]] || bad "s15.sh が落ちた"
 
 echo
-echo "== 直った反例の再現（#72・#70 で直った。0 を期待）"
-for r in S2-lockless-mcp-loss S17-home-git-root; do   # S17 は #70 で直した
+echo "== 直った反例の再現と、意図どおりと決めた確かめ（0 を期待）"
+# S2 は #72、S5・S6・S7・S14 の2本は #64〜#68、S17 は #70 で直った。S14-foreign-link-kept は #69 で意図どおりと決めた動きの確かめ
+for r in S2-lockless-mcp-loss S5-fresh-ledger-rewrite S6-explicit-null-need S6-gh-null-need S7-nonobject-githubRepoPaths \
+         S7-nonobject-projects S14-relative-per-account-link S14-cam-replaced-in-master S14-foreign-link-kept S17-home-git-root; do
     s="$ROOT/formal/repro/$r.sh"
     [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
     "$s" >"$ART/repro-$r.out" 2>&1; e=$?
@@ -117,8 +89,7 @@ done
 
 echo
 echo "== 反例の再現（不具合ありの 1 を期待）"
-for r in S5-fresh-ledger-rewrite S6-explicit-null-need S7-nonobject-githubRepoPaths S16-pin-indistinguishable \
-         S14-foreign-link-kept S14-relative-per-account-link S14-cam-replaced-in-master; do
+for r in S16-pin-indistinguishable; do
     s="$ROOT/formal/repro/$r.sh"
     [[ -x "$s" ]] || { bad "$r.sh が無い"; continue; }
     "$s" >"$ART/repro-$r.out" 2>&1; e=$?
