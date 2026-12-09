@@ -110,10 +110,12 @@ check "信頼されていない git の外のフォルダが入る" "$(trusted "
 # 8. ホームフォルダでは書かない（Claude Code はホームの信頼を記録しない）
 launch "$HOME" ceo
 check "ホームフォルダは書かない" "$(trusted "$HOME")" "$P/ceo/.claude.json" null
-# ホームが git リポジトリでも、その下の git の外のフォルダでホームを書かない
+# ホームが git リポジトリでも、その下の git の外のフォルダでホームを書かず、起動したフォルダを書く（issue #70）
 mkdir -p "$HOME/.git" "$HOME/Downloads"
 launch "$HOME/Downloads" ceo
 check "ホームが git リポジトリでもホームを書かない" "$(trusted "$HOME")" "$P/ceo/.claude.json" null
+check "ホームが git リポジトリなら起動したフォルダを書く" "$(trusted "$HOME/Downloads")" "$P/ceo/.claude.json" true
+check "ホームが git リポジトリなら大元にも起動したフォルダを書く" "$(trusted "$HOME/Downloads")" "$HOME/.claude.json" true
 rmdir "$HOME/.git"
 
 # 9. --default のコマンドでも、全部の .claude.json に書いてから ~/.claude のまま起動する
@@ -143,7 +145,8 @@ chmod +x "$B/cto"
 # 前の版の起動用コマンドで起動すると、その中の cam sync が自分自身を作り直す。それでも最後まで動いて claude を起動する
 launch "$W/plain" cto
 [[ -f "$tmp/launched" ]] && ok "作り直されている最中の起動用コマンドも claude を起動する" || ng "作り直されている最中の起動用コマンドも claude を起動する"
-grep -q ' trust' "$B/cto" && ok "前の版の起動用コマンドを cam sync で作り直す" || ng "前の版の起動用コマンドを cam sync で作り直す"
+# 今の形は cam sync <名前> --trust の1回の呼び出し（issue #84）
+grep -q 'sync "cto" --trust' "$B/cto" && ok "前の版の起動用コマンドを cam sync で作り直す" || ng "前の版の起動用コマンドを cam sync で作り直す"
 [[ -x "$B/cto" ]] && ok "作り直した起動用コマンドは実行できる" || ng "作り直した起動用コマンドは実行できる"
 git_init "$W/repo4"
 launch "$W/repo4" cto
@@ -153,5 +156,31 @@ check "作り直した起動用コマンドで信頼済みになる" "$(trusted 
 printf '#!/bin/bash\n# 手で書いたもの\nexec claude "$@"\n' >"$B/ceo"
 "$CAM" sync ceo >/dev/null 2>&1
 grep -q '手で書いたもの' "$B/ceo" && ok "cam が作ったものでない起動用コマンドは作り直さない" || ng "cam が作ったものでない起動用コマンドは作り直さない"
+
+# 13. 起動用コマンドの前段は cam を1回だけ呼び、何も変わっていない起動では jq を1回だけ起動する（issue #84）
+"$CAM" sync ceo >/dev/null 2>&1   # 12 で手で書いた ceo を作り直さないので、cto で確かめる
+[[ "$(grep -c '"/cam" \|/cam" ' "$B/cto")" == 1 ]] && ok "起動用コマンドは cam を1回だけ呼ぶ" || ng "起動用コマンドは cam を1回だけ呼ぶ（$(grep -c '/cam" ' "$B/cto") 回）"
+git_init "$W/repo5"
+launch "$W/repo5" cto   # 1回目で信頼と同期を書き終える
+mkdir -p "$tmp/countbin"
+printf '#!/bin/sh\necho x >>"%s/jq.count"\nexec "%s" "$@"\n' "$tmp" "$(command -v jq)" >"$tmp/countbin/jq"
+chmod +x "$tmp/countbin/jq"
+: >"$tmp/jq.count"
+before=$(sums)
+(cd "$W/repo5" && PATH="$tmp/countbin:$PATH" "$B/cto") >"$tmp/out" 2>&1
+n=$(wc -l <"$tmp/jq.count" | tr -d ' ')
+[[ "$n" == 1 ]] && ok "何も変わっていない起動では jq を1回だけ起動する" || ng "何も変わっていない起動では jq を1回だけ起動する（${n} 回）"
+[[ "$(sums)" == "$before" ]] && ok "何も変わっていない起動では .claude.json を書かない" || ng "何も変わっていない起動では .claude.json を書かない"
+[[ -f "$tmp/launched" ]] && ok "jq を数える起動でも claude を起動する" || ng "jq を数える起動でも claude を起動する"
+
+# 14. 同期がリンクの段で止まっても、起動したフォルダは信頼済みにして claude を起動する（issue #84。前の版は cam trust を先に呼んでいた）
+# ~/.claude とプロファイルの両方に .cam-replaced のファイルがあると、sync_profile の adopt が止まる（S14、formal/sync/links.sh）
+echo m >"$HOME/.claude/.cam-replaced"; echo p >"$P/cto/.cam-replaced"
+git_init "$W/repo6"
+launch "$W/repo6" cto
+check "同期が途中で止まっても起動したフォルダを信頼済みにする" "$(trusted "$W/repo6")" "$P/cto/.claude.json" true
+check "同期が途中で止まっても大元に信頼を書く" "$(trusted "$W/repo6")" "$HOME/.claude.json" true
+[[ -f "$tmp/launched" ]] && ok "同期が途中で止まっても claude を起動する" || ng "同期が途中で止まっても claude を起動する"
+rm -f "$HOME/.claude/.cam-replaced" "$P/cto/.cam-replaced"
 
 exit $fail

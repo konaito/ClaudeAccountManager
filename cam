@@ -38,6 +38,16 @@ SHARED_CONFIG_KEYS='["autoUpdates","theme","verbose","preferredNotifChannel","ed
 "defaultToAgentsView","prStatusFooterEnabled","remoteControlAtStartup","autoUploadSessions",
 "autoAddRemoteControlDaemonWorker","workflowSizeGuideline"]'
 
+# 起動用コマンドの cam sync <名前> --trust（issue #84）で、cam trust と同じ判定をする jq の関数。
+# $r は Claude Code が信頼を探す範囲（TRUST_RANGE、改行区切り）。オブジェクトの .claude.json で、範囲のどこも
+# 信頼済みでなければ true（trust_cwd の filter と同じ判定）
+TRUST_DEFS='
+def trust_needed($r): type == "object"
+    and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not);
+# cam trust（trust_write）が書く中身。書かないファイルでは empty を返す。projects か projects[$k] がオブジェクトでなく
+# （#64 の []）書けないファイルは、trust_write と同じく書かない。その後の同期が projects_obj で {} に置き換える
+def trust_add($r; $k): select(trust_needed($r)) | try (.projects[$k].hasTrustDialogAccepted = true) catch empty;'
+
 # 共通の値 $c（SYNC_PLAN が求める）を .claude.json に当てる jq の関数。変える必要のある所だけを書き換える。
 #   top: /config の項目。null は「既定（ファイルに無い）」なので消す。明示的な null の値は「無い」と同じなので触らない（issue #66）
 #   lm:  projects[パス].mcpServers。null は消す。中身は順序によらず比べる
@@ -295,7 +305,8 @@ sync_all_claude_json() {
             got=1
             # 途中で cam が止まっても（set -e、合図）、ロックを残さない（issue #64。残ると次の同期が古いロックとして消すまで待つ）
             SYNC_LOCK_HELD="$lock"
-            trap 'sync_lock_release_held' EXIT
+            # EXIT の trap は1つしか持てないので、cam sync <名前> --trust（cmd_sync）の信頼の書き込みもここで続けて呼ぶ（issue #84）
+            trap 'sync_lock_release_held; trust_separately' EXIT
             trap 'exit 130' INT
             trap 'exit 143' TERM
             printf '%s\n' "$$" >"$lock/pid" 2>/dev/null || true
@@ -310,10 +321,15 @@ sync_all_claude_json() {
         apply_sync_plan "$self" "$got" "$PLAN"
     else
         # 読めないファイルがあるときは、前の版と同じく1つずつ読んで同期する
+        trust_separately
         if [[ $got == 1 ]]; then adopt_profile_mcp; fi
         sync_each_claude_json "$self"
     fi
-    if [[ $got == 1 ]]; then sync_lock_release_held; trap - EXIT INT TERM; fi
+    if [[ $got == 1 ]]; then
+        sync_lock_release_held; trap - EXIT INT TERM
+        # 信頼をまだ書いていなければ、cmd_sync の EXIT の trap に戻す
+        if [[ -n "$TRUST_KEY" ]]; then trap trust_separately EXIT; fi
+    fi
     return 0
 }
 
@@ -354,7 +370,11 @@ SYNC_PLAN='
      reduce $ps[] as $p ({}; . + ($p.v | (.mcpServers // {})
          | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))))
    else {} end) as $add
-| ([$all[].v | [.projects // {} | objects | to_entries[] | select(.value | objects | .hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t
+| ([$all[].v | [.projects // {} | objects | to_entries[] | select(.value | objects | .hasTrustDialogAccepted == true) | .key]] | add // [] | unique) as $t0
+# cam sync <名前> --trust（issue #84）のときは、cam trust が書くファイル（範囲 $tr のどこも信頼済みでないもの）を $tn に出す。
+# 前の版の起動用コマンドは cam trust の後に cam sync を呼んだので、cam trust がどれかに書けば、書く先 $tk は信頼済みフォルダの和に入った
+| (if $tk == "" then [] else [$all[] | select(.v | [trust_add($tr; $tk)] | length > 0) | .f] end) as $tn
+| (if ($tn | length) > 0 then ($t0 + [$tk] | unique) else $t0 end) as $t
 | ($m | tojson) as $mj
 | (if $share == 1 then share_plan($all) else null end) as $sh
 | (if $share == 1 then model_plan else null end) as $mo
@@ -375,7 +395,9 @@ SYNC_PLAN='
                   | if type == "object" then .hasTrustDialogAccepted else null end | . != true)
               or ($sh != null and ($sh.need | index($f)) != null))
         end) | .f),
-  ($ms[] | select(.f as $f | $sh != null and (.v | type) == "object" and ($sh.need | index($f)) != null) | .f)'
+  # 大元は、共通の値を書くときと、cam trust の書き込みが要るとき（$tn）に出す
+  ($ms[] | select(.f as $f | (.v | type) == "object"
+      and (($sh != null and ($sh.need | index($f)) != null) or ($tn | index($f)) != null)) | .f)'
 
 # 共通の値を決める（issue #45）。$all は全部の .claude.json（大元が先頭）。$mts は各ファイルの変更時刻（同じ順、改行区切り）。
 # 控え（SHARE_LEDGER）にある前の同期の値と比べて、控えにあるファイルのうち値が変わったものを「変えたもの」とみなし、
@@ -526,7 +548,8 @@ sync_plan_v() {
         out=$(jq -n -r --arg master "$MASTER_JSON" --argjson adopt "$adopt" --argjson l "$ledger" --argjson n "${#files[@]}" \
             --argjson share "$share" --argjson fresh "$fresh" --arg selfpj "$selfpj" --argjson keys "$SHARED_CONFIG_KEYS" --arg mts "$mts" \
             --rawfile ledger "$sl" --rawfile settings "$st" --rawfile catalog "$cat" --rawfile pin "$pin" \
-            "$SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" ${files[@]+"${files[@]}"} </dev/null 2>/dev/null) || return 1
+            --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" \
+            "$TRUST_DEFS $SHARE_DEFS $SHARE_PLAN $SYNC_PLAN" ${files[@]+"${files[@]}"} </dev/null 2>/dev/null) || return 1
         [[ $'\n'"$out"$'\n' == *$'\n'mtimes$'\n'* && -z "$mts" ]] || break
         # 変更時刻（秒、小数あり）
         mts=$(stat -f '%Fm' "${files[@]}" 2>/dev/null) || return 1
@@ -545,6 +568,7 @@ apply_sync_plan() {
             if adopt_write_master "$add"; then
                 # 取り込んだ後の大元を読み直してから、配るものを決める
                 if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)" "$self/.claude.json"; then
+                    trust_separately
                     write_ledger_from_master
                     sync_each_claude_json "$self"
                     return 0
@@ -578,14 +602,17 @@ apply_sync_plan() {
     for pj in ${need[@]+"${need[@]}"}; do
         [[ "${pj%/*}" != "$self" && "$pj" != "$MASTER_JSON" ]] && sync_claude_json "${pj%/*}" "$mcp" "$trusted" "$c"
     done
-    # 大元（~/.claude.json）には共通の値だけを書く。MCP と信頼済みフォルダは今までどおり書かない
+    # 大元（~/.claude.json）には共通の値と、cam sync <名前> --trust の起動したフォルダの信頼だけを書く（sync_claude_json）。
+    # 集めた信頼済みフォルダと MCP は今までどおり書かない
     for pj in ${need[@]+"${need[@]}"}; do
-        [[ "$pj" == "$MASTER_JSON" && "$c" != null ]] && sync_claude_json "$HOME" null '[]' "$c"
+        [[ "$pj" == "$MASTER_JSON" && ( "$c" != null || -n "$TRUST_KEY" ) ]] && sync_claude_json "$HOME" null '[]' "$c"
     done
     # 控えは、書くファイルが無いときも、前と違えば書く（初回に全部がそろっていたときなど）。同じなら計画に出てこない
     # 重なりで共通の値を当てられなかったファイルがあれば、控えは前のままにする（sync_claude_json）
     [[ $got == 1 && -n "$sl" && $SYNC_SHARE_SKIPPED == 0 ]] && write_share_ledger "$sl"
     [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
+    # cam sync <名前> --trust の信頼は書き終えた（cmd_sync の EXIT の trap は、もう書かない）
+    TRUST_KEY="" TRUST_RANGE=""
     return 0
 }
 
@@ -741,8 +768,12 @@ sync_claude_json() {
         else
             had=0 raw="" cur='{}'
         fi
-        new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" "$SHARE_DEFS"'
+        # cam sync <名前> --trust（issue #84）では、前の版の起動用コマンドの cam trust と同じく、前からあるファイルで
+        # 範囲のどこも信頼済みでなければ、先に書く先の信頼を足す。そのあと集めた信頼済みフォルダを当てるので、projects の並びも前の版と同じになる
+        new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" \
+            --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" --argjson had "$had" "$TRUST_DEFS $SHARE_DEFS"'
             ($l | try fromjson catch [] | if type == "array" then . else [] end) as $l
+            | (if $tk != "" and $had == 1 then (. as $o | [trust_add($tr; $tk)] | if length > 0 then .[0] else $o end) else . end)
             | (if $m == null then .
                else .mcpServers = ((.mcpServers // {} | if type == "object" then . else {} end
                    | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))) + $m) end)
@@ -794,18 +825,24 @@ replace_if_unchanged() {
 }
 
 # 起動したフォルダを、Claude Code が信頼を探す範囲で信頼済みにする（issue #24）。
-# Claude Code 2.1.332 は、起動したフォルダの実体のパスから上へたどり、projects[パス].hasTrustDialogAccepted が
+# Claude Code（2.1.332 と 2.1.340 で確認）は、起動したフォルダの実体のパスから上へたどり、projects[パス].hasTrustDialogAccepted が
 # true のフォルダがあれば信頼済みとみなす。git リポジトリの中では、.git（フォルダかファイル）がある
 # いちばん近いフォルダでたどるのを止める。worktree とサブモジュールでは、それぞれのフォルダで止まる。
 # この範囲のどれかが信頼済みのファイルには何もしない。そうでないファイルには、git の中ならそのいちばん上を、
-# 外なら起動したフォルダを書く。書く先がホームフォルダになるときは書かない（Claude Code もホームの信頼は記録しない）。
+# 外なら起動したフォルダを書く。ホームフォルダは書かない。ホームで起動したときは何もしない（Claude Code も、
+# ホームで起動したときの信頼は記録しない）。ホームに .git があり（dotfiles を ~/.git で管理する使い方）、いちばん上が
+# ホームになるときは、起動したフォルダを書く（issue #70）。Claude Code 本体は確認画面で選ぶとホームを記録するが、
+# cam は確認画面を出さずに書くので、起動したフォルダより広くは書かない。起動したフォルダは範囲に入るので、確認画面は出ない。
 # 書く先は ~/.claude.json とログイン済みの全プロファイルの .claude.json。読めないファイルは書かない。
-trust_cwd() {
-    local cwd home d root="" key f need
-    local -a range=() files=()
-    cwd=$(pwd -P 2>/dev/null) || return 0
+# trust_range_v は書く先を TRUST_KEY に、範囲を TRUST_RANGE（改行区切り）に入れる。書かないときは 1 を返し、両方を空にする
+TRUST_KEY="" TRUST_RANGE=""
+trust_range_v() {
+    local cwd home d root=""
+    local -a range=()
+    TRUST_KEY="" TRUST_RANGE=""
+    cwd=$(pwd -P 2>/dev/null) || return 1
     home=$(cd "$HOME" 2>/dev/null && pwd -P) || home="$HOME"
-    [[ "$cwd" == "$home" ]] && return 0
+    [[ "$cwd" == "$home" ]] && return 1
     d="$cwd"
     while :; do
         range+=("$d")
@@ -813,21 +850,27 @@ trust_cwd() {
         [[ "$d" == / ]] && break
         d="${d%/*}"; [[ -n "$d" ]] || d=/
     done
-    key="${root:-$cwd}"
-    [[ "$key" == "$home" ]] && return 0
+    TRUST_KEY="${root:-$cwd}"
+    [[ "$TRUST_KEY" == "$home" ]] && TRUST_KEY="$cwd"
+    # サブシェルを作らないよう printf -v で作り、$(...) と同じく最後の改行を全部除く（issue #82）
+    printf -v TRUST_RANGE '%s\n' "${range[@]}"; TRUST_RANGE="${TRUST_RANGE%"${TRUST_RANGE##*[!$'\n']}"}"
+}
+
+trust_cwd() {
+    local f need key range
+    local -a files=()
+    trust_range_v || return 0
+    key="$TRUST_KEY" range="$TRUST_RANGE"
     for f in "$MASTER_JSON" "$PROFILES"/*/.claude.json; do
         [[ -f "$f" ]] && files+=("$f")
     done
     [[ ${#files[@]} -gt 0 ]] || return 0
     local filter='select(type == "object" and ([($r | split("\n"))[] as $p | (try .projects[$p].hasTrustDialogAccepted catch null) == true] | any | not)) | input_filename'
-    local range_text
-    # サブシェルを作らないよう printf -v で作り、$(...) と同じく最後の改行を全部除く（issue #82）
-    printf -v range_text '%s\n' "${range[@]}"; range_text="${range_text%"${range_text##*[!$'\n']}"}"
     # ふだんは1回の jq で全ファイルを見る。読めないファイルがあると jq はそこで止まるので、1つずつ見直す
-    if ! need=$(jq -r --arg r "$range_text" "$filter" "${files[@]}" 2>/dev/null); then
+    if ! need=$(jq -r --arg r "$range" "$filter" "${files[@]}" 2>/dev/null); then
         need=""
         for f in "${files[@]}"; do
-            need+=$(jq -r --arg r "$range_text" "$filter" "$f" 2>/dev/null)$'\n' || true
+            need+=$(jq -r --arg r "$range" "$filter" "$f" 2>/dev/null)$'\n' || true
         done
     fi
     while IFS= read -r f; do
@@ -835,6 +878,35 @@ trust_cwd() {
         trust_write "$f" "$key"
     done <<<"$need"
     return 0
+}
+
+# cam sync <名前> --trust（issue #84）で、1回の読み込みにまとめられないとき（読めない .claude.json がある、取り込んだ後に
+# 読み直せない）は、前の版の起動用コマンドと同じく cam trust の書き込みを別に済ませ、その後は前と同じく1つずつ同期する
+trust_separately() {
+    [[ -n "$TRUST_KEY" ]] || return 0
+    TRUST_KEY="" TRUST_RANGE=""
+    trust_cwd
+}
+
+# cam sync <名前> [--trust]。--trust はプロファイルの起動用コマンドが付ける（issue #84）。前の版の起動用コマンドは
+# cam trust と cam sync <名前> を別のプロセスで呼び、それぞれ全部の .claude.json を jq で読んでいた。--trust では、
+# 起動したフォルダの信頼を同期の計画（SYNC_PLAN）に入れ、1回の読み込みで両方を決める。書いた結果は前の版の2回の呼び出しと同じ。
+# 例外は、共通の値が2つのファイルで別々に変わっていたとき。前の版は cam trust の書き込みで変更時刻が新しくなり、
+# cam trust が最後に書いたファイルの値が勝っていた。今は書く前の変更時刻で決めるので、本人が後から変えた値が勝つ。
+# --trust は名前の後に置く。前の版の cam は2つ目の引数を見ないので、cam を前の版に戻しても同期は動き、起動用コマンドも前の形に戻る
+cmd_sync() {
+    local name="${1:-}"
+    [[ -n "$name" ]] || die "使い方: cam sync <名前> [--trust]"
+    TRUST_KEY="" TRUST_RANGE=""
+    if [[ "${2:-}" == --trust ]]; then
+        trust_range_v || true
+        # 同期が信頼を書く前に止まっても（プロファイルが無い、リンクを張れない）、前の版の起動用コマンドの cam trust と
+        # 同じく信頼は書く。計画どおりに書き終えたら apply_sync_plan が TRUST_KEY を空にするので、そのあとは何もしない
+        [[ -n "$TRUST_KEY" ]] && trap trust_separately EXIT
+    fi
+    sync_profile "$name"
+    trust_separately
+    trap - EXIT
 }
 
 # 1つのファイルで、フォルダを信頼済みにする。読んでから置き換えるまでの間に書き換わっていたら、読み直してやり直す（issue #56）
@@ -865,8 +937,7 @@ launcher_text_v() {
     else
         printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.cam/profiles/$name で起動する" \
-            "\"$BIN/cam\" trust || true" \
-            "\"$BIN/cam\" sync \"$name\" || true" \
+            "\"$BIN/cam\" sync \"$name\" --trust || true" \
             "CLAUDE_CONFIG_DIR=\"$PROFILES/$name\" exec claude \"\$@\""
     fi
 }
@@ -2397,7 +2468,7 @@ case "${1:-}" in
     auto) shift; cmd_auto "$@" ;;
     usage) shift; cmd_usage "$@" ;;
     list|ls) cmd_list ;;
-    sync) shift; [[ -n "${1:-}" ]] || die "使い方: cam sync <名前>"; sync_profile "$1" ;;
+    sync) shift; cmd_sync "$@" ;;
     trust) trust_cwd ;;
     remove|rm) shift; cmd_remove "$@" ;;
     *) cat <<EOF
@@ -2415,7 +2486,8 @@ cam: Claude Code をアカウントごとのコマンドで起動する
                             （--json --refresh はメニューバー用。期限切れで値の分からないコマンドを更新して出す）
   cam refresh [名前...]     期限切れのトークンを Claude Code 本体に更新させる
                             （名前を省くと、期限切れか期限5分以内のコマンドを全部）
-  cam sync <名前>           共有リンクと MCP を同期（起動時に自動で行う）
+  cam sync <名前> [--trust] 共有リンクと MCP を同期（起動時に自動で行う）
+                            （--trust を付けると、cam trust も同じ読み込みで行う。起動用コマンドが使う）
   cam trust                 今のフォルダを全アカウントで信頼済みにする（起動時に自動で行う）
   cam remove <名前>         コマンドとプロファイルを消す
 EOF

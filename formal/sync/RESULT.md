@@ -67,6 +67,8 @@ S2・S16・S17 は、範囲の一部で有界検査が通り、残りの範囲�
 | S16 | 有界検査（控えと違う値、控えが無いとき、リンク）、反例（既知: 控えと同じ値を本人が選んだとき） | model の生成の 135 通り。settings.json は{無い, JSON でない, model 無し, model が null, model が "", m-def, m-old, m-user}の 8 状態。控え（model-pin）は{無い, m-def, m-old}、カタログの既定は{無い, m-def, m-new}、settings.json の形は{ファイル, dotfiles へのリンク}。控えと違うか控えの無い、空でない文字列の model は書き換えなかった。リンクはリンクのまま残り、権限（640）と model 以外の値は変わらなかった。model を書いたのは 30 通りで、そのうち控えと同じ値（既知の場合）が 6 通り | `$ART/results-model.jsonl`、`formal/repro/S16-pin-indistinguishable.sh` | model_plan 354〜365 行、apply_model_plan、real_path。README「/model と effort」に、控えと同じモデルを選ぶと見分けられないと書いてある | 反例（既知）。`formal/repro/S16-pin-indistinguishable.sh` は終了コード 1。settings.json の model が m-old で控えも m-old のとき、カタログの既定が m-new に変わると、cam は model を m-new に書き換える |
 | S17 | 有界検査（書く先がホームでないとき）、反例（ホームに .git があり、その下の git でないフォルダで起動したとき。仕様どおりの例外かは確認が要る） | trust.sh で `cam trust` を 7776 回走らせた。木は R/a/b/c（深さ3）で、各ノードの .git を{無し, フォルダ, ファイル}にした（81 通り）。ホームの位置は{木の外, R, R/a, R/a/b}、HOME の書き方は{/var/folders のままのパス, 物理パス}、cwd は 4 ノード全部、前もって信頼済みのフォルダは{無し, 大元だけ R/a, p1 だけ R/a/b/c}。期待値は cam の外で作った（cwd の物理パスから / まで上へたどり、.git で止めた範囲）。範囲が既に信頼済みのファイルは変えないこと、そうでないファイルには projects[書く先] の信頼だけを足すこと、ホームの信頼を新しく書かないこと、ログインしていない p3 に .claude.json を作らないことを見た。7776 回とも期待どおりだった。書いたのは 5910 回。cwd がホーム自身の 1458 回は何も書かない（cam のコメントと Claude Code の動きのとおり）。cwd はホームでないが、いちばん近い .git がホームにある 408 回も何も書かず、そのとき範囲は信頼済みにならない | `$ART/results-trust17.jsonl`、`formal/repro/S17-home-git-root.sh` | trust_cwd 600〜647 行。621 行の `[[ "$key" == "$home" ]] && return 0` が、書く先がホームのときに何も書かずに戻る。Claude Code が信頼を探す範囲（上へたどり、.git で止まる）は cam のコメント（Claude Code 2.1.332）に従った。Claude Code 本体の動きとは突き合わせていない | `formal/repro/S17-home-git-root.sh` は終了コード 1。~/.git があるとき ~/proj で `cam trust` を走らせても、大元にも ceo にも projects の鍵が増えず、範囲（~/proj、~）のどこも信頼済みにならない。ホームの信頼を書かないことと、範囲のどこかを信頼済みにすることは、この入力では両立しない |
 
+#70 の後（2026-12-09）: 一番上がホームのときは起動したフォルダを書くようにした。trust.sh の期待値も同じに直し、`formal/repro/S17-home-git-root.sh` は終了コード 0 になった。上の行は #70 の前の判定。
+
 ## S7・S8 の値の比べ方
 
 共通の項目の値は、次のとおり正規化してから比べた。cam の jq（topof、lmof、share_plan）は使わず、case.sh に別に書いた。
@@ -94,6 +96,7 @@ S2・S16・S17 は、範囲の一部で有界検査が通り、残りの範囲�
 | pa-linked | sync_profile が PER_ACCOUNT の名前にもリンクを張る | S14 |
 | adopt-discards | adopt が重なった子を残さずに消す | S13 |
 | trust-home | trust_cwd がホームにも書く | S17 |
+| trust-home-skip | 一番上がホームのとき何も書かない（#70 の前の動き） | S17 |
 | trust-no-git-stop | trust_cwd が .git で止まらない | S17 |
 
 ## 範囲と、確かめていないこと

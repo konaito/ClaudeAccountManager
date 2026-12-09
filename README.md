@@ -36,12 +36,13 @@ MCP を消すときは `~/.claude.json` から消します（`env -u CLAUDE_CONF
 
 フォルダを開いたときの「Yes, I trust this folder」の記録は `.claude.json` に入るので、そのままではアカウントごとに聞かれます。cam は起動のたびに、`~/.claude.json` と全プロファイルの `.claude.json` から信頼済みのフォルダを集め、ログイン済みの全プロファイルの `.claude.json` に写します。どれか1つのアカウントで信頼したフォルダは、次に cam でどれかのアカウントを起動したあと、どのアカウントでも聞かれません。この同期では、集めた信頼済みのフォルダを `--default` で作ったコマンド（`~/.claude`）の `~/.claude.json` には書き込みません。起動したフォルダだけは、下の `cam trust` が `~/.claude.json` にも書きます。
 
-起動用コマンドは、claude を起動する前に `cam trust` を実行し、起動したフォルダを信頼済みにします。初めて開く git リポジトリでも、確認画面は出ません。書く先は `~/.claude.json` とログイン済みの全プロファイルの `.claude.json` で、`--default` のコマンドでも同じです。
+起動用コマンドは、claude を起動する前に、起動したフォルダを信頼済みにします。初めて開く git リポジトリでも、確認画面は出ません。書く先は `~/.claude.json` とログイン済みの全プロファイルの `.claude.json` で、`--default` のコマンドでも同じです。`--default` のコマンドは `cam trust` を呼びます。プロファイルのコマンドは `cam sync <名前> --trust` を1回だけ呼び、`cam trust` と同じ書き込みを同期と同じ1回の読み込みで済ませます（#84）。書いた結果は、`cam trust` の後に `cam sync <名前>` を呼んだときと同じです。例外は、共通の項目が2つのファイルで別々に変わっていたときです。前は `cam trust` の書き込みで変更時刻が新しくなり、`cam trust` が最後に書いたファイルの値が勝っていました。今は書く前の変更時刻で決めるので、後から変えた値が勝ちます。
 
-- Claude Code（2.1.332 で確認）は、起動したフォルダの実体のパスから上へたどって信頼済みのフォルダを探します。git リポジトリの中では、`.git`（フォルダかファイル）があるいちばん近いフォルダでたどるのを止めます。そのため `~/Documents` を信頼済みにしても、その下の git リポジトリには効きません
+- Claude Code（2.1.332 と 2.1.340 で確認）は、起動したフォルダの実体のパスから上へたどって信頼済みのフォルダを探します。git リポジトリの中では、`.git`（フォルダかファイル）があるいちばん近いフォルダでたどるのを止めます。そのため `~/Documents` を信頼済みにしても、その下の git リポジトリには効きません
 - `cam trust` は、git リポジトリの中ならそのいちばん上を、外なら起動したフォルダを書きます。worktree とサブモジュールでは、それぞれのフォルダをいちばん上とみなします
 - Claude Code がたどる範囲のどれかがすでに信頼済みのファイルには、何も書きません
-- ホームフォルダは書きません。Claude Code もホームの信頼は記録しないためです
+- ホームフォルダは書きません。ホームで起動したときは何も書きません。Claude Code も、ホームで起動したときの信頼は記録しないためです
+- ホームに `.git` がある（dotfiles を `~/.git` で管理する）と、ホームの下の git でないフォルダでは、いちばん上がホームになります。このときは起動したフォルダを書きます（#70）。Claude Code 本体は、確認画面で信頼するとホームを記録します。`cam trust` は確認画面を出さずに書くので、起動したフォルダより広くは書きません
 - 読めないファイルには書きません。書くときは一時ファイルに書いてから置き換えます
 
 起動用コマンドは `cam sync` を呼ぶので、どれかのプロファイルを起動すると、前の版の cam が作った起動用コマンドを今の形に作り直します。作り直すのは、2行目の説明が cam の形のものだけです。作り直すときはファイルを丸ごと書き直すので、起動用コマンドに手で足した行は消えます。`~/.cam/bin` の起動用コマンドには、手で行を足さないでください。2行目を cam の形にした自作のスクリプトも、同じように作り直します。
@@ -164,6 +165,7 @@ cam usage              # 各コマンドの使用率と、cam auto が選ぶコ�
 cam usage --json --refresh  # メニューバー用。期限切れで値の分からないコマンドを更新してから出す
 cam refresh            # 期限切れのトークンを Claude Code 本体に更新させる（名前を付けるとそのコマンドだけ）
 cam sync ceo           # 共有リンクと MCP を同期する（起動時にも自動で行う）
+cam sync ceo --trust   # 同期と cam trust を1回の読み込みで行う（起動用コマンドが使う）
 cam trust              # 今のフォルダを全アカウントで信頼済みにする（起動時にも自動で行う）
 cam remove ceo         # コマンドとプロファイルを消す
 ```
@@ -439,6 +441,6 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます
 - 過去に直した不具合は、`tests/property/` で property test にしてあります（issue #48）。一覧は `tests/property/bugs.toml` で、1行が壊れていた性質1つです。cam の試験は hypothesis で入力を作り、一時 HOME と PATH の先頭の偽の `security`・`curl`・`claude`・`launchctl` で動かします。走らせ方は `uv run --project tests/property pytest tests/property` です。CamBar の試験は `tests/property/cambar/run.sh --tree .` です。`HYPOTHESIS_PROFILE=thorough` を付けると、1つの試験で200通りの入力を試します
 - 直す前の版で落ちることは、`uv run --project tests/property python tests/property/before_after.py [ID ...]` で確かめます。直したコミットの親を `git archive` で一時ディレクトリに取り出し、同じ試験を走らせます。checkout はしません。ログは本体の checkout の `artifacts/issue-48/` に残ります
-- 起動用コマンドの前段（`cam trust` と `cam sync`）の時間は、`bench/launch_prefix.sh [回数] [比べる版]` で測ります。本物の設定を一時 HOME に写して、2つの版を交互に走らせます
+- 起動用コマンドの前段（`cam sync <名前> --trust`、#84 より前の版では `cam trust` と `cam sync`）の時間は、`bench/launch_prefix.sh [回数] [比べる版]` で測ります。本物の設定を一時 HOME に写して、2つの版を交互に走らせます。前段の呼び方は、それぞれの版の起動用コマンドに合わせます
 
 共通にするファイルの一覧は [ccd](https://github.com/Nael-Nathanael/ccd)（MIT）を参考にしました。

@@ -26,7 +26,8 @@ SCENES=(mixed badjson settings settings_cwd managed limit fallback
     prefix_first prefix_adopt prefix_ledger_space prefix_ledger_empty prefix_ledger_odd prefix_conflict prefix_fresh
     prefix_badjson prefix_lock prefix_trusted prefix_model prefix_upgrade)
 if [[ -n "${3:-}" ]]; then IFS=, read -r -a SCENES <<<"$3"; fi
-# 1行に「環境変数の割り当て（無ければ -）|cam の引数」
+# 1行に「環境変数の割り当て（無ければ -）|cam の引数」。前の版と作業ツリーで別の引数を渡すときは
+# 「環境変数|前の版の引数|作業ツリーの引数」と書く（issue #84。起動用コマンドの前段の呼び方が変わったため）
 CMDS=(
     "-|list"
     "-|usage"
@@ -44,16 +45,24 @@ CMDS=(
 )
 # prefix_* のシーンで走らせるもの（起動用コマンドの前段、issue #82）。「 ; 」で区切ると、同じ HOME で順に走らせる。
 # 3つ目は起動用コマンドと同じ並びを2回くり返し、2回目（何も変わっていない同期）も比べる
+# 「 + 」でつないだものは1回の起動の前段として続けて走らせ、終了コードは最初の 0 でないもの（無ければ 0）を1つだけ残す。
+# 4つ目と5つ目は、前の版の起動用コマンドの前段（cam trust と cam sync を別に呼ぶ）と、#84 の前段（cam sync <名前> --trust）を比べる
 PREFIX_CMDS=(
     "-|trust"
     "-|sync aa"
     "-|trust ; sync aa ; trust ; sync aa ; sync bb"
+    "-|trust + sync aa|sync aa --trust"
+    "-|trust + sync aa ; trust + sync aa ; trust + sync bb|sync aa --trust ; sync aa --trust ; sync bb --trust"
 )
 
-# run <cam> <シーン> <コマンドの行> <出力先の接頭辞>
+# run <cam> <シーン> <コマンドの行> <出力先の接頭辞> <old か new>
 run() {
-    local cam="$1" sc="$2" envs=${3%%|*} args=${3#*|} p="$4" f one rc
+    local cam="$1" sc="$2" envs=${3%%|*} args=${3#*|} p="$4" f one rc r part
     local -a a e=()
+    # 「環境変数|前の版の引数|作業ツリーの引数」の形なら、版に合わせて選ぶ
+    if [[ "$args" == *"|"* ]]; then
+        if [[ "$5" == old ]]; then args=${args%%|*}; else args=${args#*|}; fi
+    fi
     [[ "$envs" == - ]] || read -r -a e <<<"$envs"
     scene "$sc"
     guard
@@ -61,9 +70,15 @@ run() {
     while [[ -n "$args" ]]; do
         one=${args%% ; *}
         [[ "$one" == "$args" ]] && args="" || args=${args#* ; }
-        read -r -a a <<<"$one"
-        env ${e[@]+"${e[@]}"} "$cam" "${a[@]}" >>"$p.out" 2>>"$p.err" </dev/null
-        rc=$?
+        rc=0
+        while [[ -n "$one" ]]; do
+            part=${one%% + *}
+            [[ "$part" == "$one" ]] && one="" || one=${one#* + }
+            read -r -a a <<<"$part"
+            env ${e[@]+"${e[@]}"} "$cam" "${a[@]}" >>"$p.out" 2>>"$p.err" </dev/null
+            r=$?
+            [[ $rc == 0 ]] && rc=$r
+        done
         echo "$rc" >>"$p.rc"
     done
     # 走った後の HOME。リンクは行き先、ファイルは中身の sha1
@@ -80,9 +95,9 @@ for sc in "${SCENES[@]}"; do
     [[ "$sc" == prefix_* ]] && cmds=("${PREFIX_CMDS[@]}")
     for c in "${cmds[@]}"; do
         total=$((total + 1))
-        id="$sc.$(tr ' =|;' '__+_' <<<"$c" | tr -d -- '-' )"
-        run "$FX/cam_old" "$sc" "$c" "$OUT/$id.old"
-        run "$NEW" "$sc" "$c" "$OUT/$id.new"
+        id="$sc.$(tr ' =|;+' '__+_p' <<<"$c" | tr -d -- '-' )"
+        run "$FX/cam_old" "$sc" "$c" "$OUT/$id.old" old
+        run "$NEW" "$sc" "$c" "$OUT/$id.new" new
         bad=""
         for k in out err rc home calls; do
             if ! diff -u "$OUT/$id.old.$k" "$OUT/$id.new.$k" >"$OUT/$id.diff.$k"; then bad+=" $k"; else rm -f "$OUT/$id.diff.$k"; fi

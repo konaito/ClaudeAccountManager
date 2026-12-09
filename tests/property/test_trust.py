@@ -175,3 +175,43 @@ def test_home_repo_never_trusted(inner, nested, nprof, data):
     for f, v in snap.items():
         assert str(home) not in (v.get("projects") or {}), \
             f"{who} を {cwd} で起動したとき、{f} にホームフォルダ {home} が書かれた"
+
+
+# ---- issue #70: ホームが git リポジトリでも、起動したフォルダから .git までの範囲を信頼済みにする ----
+# 一番上（いちばん近い .git）がホームになるときは、ホームではなく起動したフォルダを書く。
+# Claude Code 2.1.340 は起動したフォルダから上へたどるので、起動したフォルダが信頼済みなら確認画面を出さない
+@given(
+    inner=st.lists(st.sampled_from(SEGS), min_size=1, max_size=3),
+    nested=st.integers(0, 3),
+    nprof=st.integers(0, len(PROFILES)),
+    data=st.data(),
+)
+@example(inner=["proj"], nested=0, nprof=1, data=None)
+def test_home_repo_trusts_range(inner, nested, nprof, data):
+    nested = min(nested, len(inner))
+    profiles = PROFILES[:nprof]
+    cands = profiles + [DEFAULT]
+    who = data.draw(st.sampled_from(cands), label="who") if data is not None else DEFAULT
+    with Sandbox() as sb:
+        setup_launchers(sb, profiles)
+        home = sb.home
+        (home / ".git").mkdir()
+        cwd = home.joinpath(*inner)
+        cwd.mkdir(parents=True, exist_ok=True)
+        if nested:
+            (home.joinpath(*inner[:nested]) / ".git").mkdir(exist_ok=True)
+        near = home.joinpath(*inner[:nested]) if nested else home
+        rng = [cwd]
+        while rng[-1] != near:
+            rng.append(rng[-1].parent)
+        files = [home / ".claude.json"] + [sb.cam_home / "profiles" / n / ".claude.json" for n in profiles]
+        for f in files:
+            write_json(f, {"projects": {}})
+        snap = launch(sb, who, cwd)
+
+    want = cwd if near == home else near
+    assert snap, "claude が起動した時点で .claude.json が1つも無い"
+    for f, v in snap.items():
+        assert any(trusted(v, str(r)) for r in rng), \
+            f"{who} を {cwd} で起動したとき、{f} で範囲 {[str(r) for r in rng]} のどれも信頼済みでない"
+        assert trusted(v, str(want)), f"{f} に {want} が信頼済みで書かれていない"
