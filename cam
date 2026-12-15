@@ -90,8 +90,8 @@ def apply_share($c):
 # プロファイルごとのものなので共有しない。~/.claude に .cam-replaced があっても、取り込まず、リンクも張らない（issue #67）。
 PER_ACCOUNT=(.claude.json .credentials.json mcp-needs-auth-cache.json backups '*.lock' '*.lock.*'
              'policy-limits.json*' 'remote-settings.json*' '*.bak' '*.bak-*' '*.tmp.*' .DS_Store .cam-replaced)
-# Claude Code が起動後に作るフォルダ。~/.claude に先に作っておき、プロファイルに実体ができる前にリンクを張る。
-RUNTIME_DIRS=(sessions session-env shell-snapshots teams tasks todos jobs ide debug paste-cache telemetry cache)
+# ~/.claude に無くても先に作って、必ずリンクで共有するフォルダ。Claude Code が起動後に作るものと、本人や外部のアプリが後から置く themes・output-styles（issue #92）。
+RUNTIME_DIRS=(sessions session-env shell-snapshots teams tasks todos jobs ide debug paste-cache telemetry cache themes output-styles)
 
 # cam auto の選び方の定数（README「cam auto の選び方」）。
 # 保護枠 R = RESERVE_RATE × min(1, 7日枠のリセットまでの時間 / RESERVE_HOURS)
@@ -210,7 +210,7 @@ sync_profile() {
     local name="$1" dir="$PROFILES/$1" f d
     [[ -d "$dir" ]] || die "プロファイルがありません: $name"
     for d in "${RUNTIME_DIRS[@]}"; do
-        [[ -e "$MASTER/$d" ]] || mkdir -p "$MASTER/$d"
+        [[ -e "$MASTER/$d" || -L "$MASTER/$d" ]] || mkdir -p "$MASTER/$d"  # 指す先の無いリンクに mkdir すると失敗して同期が止まる
     done
     unlink_per_account "$dir"
     unlink_self_loops

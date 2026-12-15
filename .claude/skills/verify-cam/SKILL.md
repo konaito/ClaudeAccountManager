@@ -60,6 +60,8 @@ cam auto が新しいセッションに `--session-id` と `--name` を足すよ
 
 #51 で `cam usage --json` に `from_cache` を足したので、#51 より前の版と比べると、`--json` を含む4コマンド×7シーンの28組が標準出力だけ違う（`from_cache` の項目だけ）。`jq -c 'del(.accounts[]?.from_cache)'` で両方を読んで同じなら、挙動は変わっていない。`fresh` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
 
+#92 で`~/.claude`に先に作るフォルダに`themes`と`output-styles`を足したので、#92 より前の版と比べると、`cam sync`を走らせる組は、走った後の偽の HOME のファイルの一覧（`.home`）に、プロファイルのこの2つのリンクが増える。
+
 コマンドの行に「 ; 」があると、同じ偽の HOME で順に走らせ、出力をつなげて比べる（終了コードは1行に1つ）。「 + 」でつないだものは1回の起動の前段として続けて走らせ、終了コードを1つにまとめる。「環境変数|前の版の引数|作業ツリーの引数」の行は、版ごとに別の引数で走らせる（#84 で起動用コマンドの前段の呼び方が変わったため）。
 
 機能ごとの手順は `features/README.md` にある。
@@ -83,4 +85,4 @@ cam auto が新しいセッションに `--session-id` と `--name` を足すよ
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
 - 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
-- 回帰テストは `tests/*.sh`（17本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
+- 回帰テストは `tests/*.sh`（18本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

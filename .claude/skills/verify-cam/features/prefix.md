@@ -37,4 +37,4 @@ Preconditions:
 - `prefix_conflict` は変更時刻で勝ちが決まるので、シーンが `touch -t` で時刻を決めている。シーンを足すときも、変更時刻が値を決めるなら時刻を固定する
 - `prefix_lock` のロックの pid は台本のシェルの `$$`。台本が生きている間だけ「生きている持ち主」になる
 - 何も書かない場面（2回目の同期）の確かめは、compare の3つ目のコマンドで見る。bench/launch_prefix.sh の一時 HOME は空走りの後に何も書かない状態になるので、書く経路の確かめにはならない
-- 試験は `tests/trust_on_launch_test.sh`、`tests/mcp_sync_test.sh`、`tests/share_all_test.sh`、`tests/sync_unchanged_test.sh`、`tests/sync_lock_test.sh`、`tests/ledger_read_test.sh` にもある。不変条件は `docs/invariants.md` の S 行と `formal/sync/`
+- 試験は `tests/trust_on_launch_test.sh`、`tests/mcp_sync_test.sh`、`tests/share_all_test.sh`、`tests/share_dirs_test.sh`、`tests/sync_unchanged_test.sh`、`tests/sync_lock_test.sh`、`tests/ledger_read_test.sh` にもある。不変条件は `docs/invariants.md` の S 行と `formal/sync/`
