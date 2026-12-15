@@ -16,8 +16,9 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # main の側: 7106bbb に #64〜#68 の直し（形の違う projects・githubRepoPaths、null の値、初回の控え、.cam-replaced、相対リンク、
 # ロックの trap）を重ねた cam（d5507de）は 44c3beb6…3ca8。main 側で #40（cam re の権限の指定の重なり）と
 # #61（choose_of の保護枠。同期の部分は変えていない）を重ねた cam（1414926）は 7467b59b…7156。その2つを merge した cam（360f2c5）は 0acffed9…c5f4。
-# 今の値は、PR #90 の側（87d8441）に main（360f2c5）を merge した cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=03ce9ae8635fef59b4746125ef79e28527302b2da60da4378bd8625297c1bf99
+# PR #90 の側（87d8441）に main（360f2c5）を merge した cam（235d02e）は 03ce9ae8…bf99。
+# 今の値は、それに #92（RUNTIME_DIRS に themes と output-styles を足す）を重ねた cam のもの。この値で流したのは s15.sh と links.sh だけ。cam を直したら、流し直す前にここを直す
+CAM_SHA_EXPECTED=f11224570cbde892b03ccd4d30de033eeaf2eff26d641dc94b1eafaeb00401a1
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

@@ -25,7 +25,7 @@ lock は Claude Code が作っては消すので、リンクで共有できま�
 
 プロファイルに自分で張ったリンク（例: `settings.json` から dotfiles へのリンク）は、`~/.claude` の外を指していても張り替えません。そのアカウントだけ、その名前は共通になりません。共通に戻すときは、プロファイルのリンクを消します。次の `cam sync` で `~/.claude` へのリンクを張ります。
 
-Claude Code が起動後に作るフォルダ（`sessions`、`session-env`、`teams`、`tasks` など）は、`~/.claude` に先に作ってからリンクを張ります。プロファイルにすでに実体があるときは、中身を `~/.claude` に移してからリンクにします。`~/.claude` に同じ名前のものがあれば、捨てずにプロファイルの `.cam-replaced/<時刻>/` に残します。
+Claude Code が起動後に作るフォルダ（`sessions`、`session-env`、`teams`、`tasks` など）と、テーマの `themes`、出力スタイルの `output-styles` は、`~/.claude` に無くても先に作ってからリンクを張ります。どれか1つのプロファイルに書いたテーマも、全部のアカウントから読めます。プロファイルにすでに実体があるときは、中身を `~/.claude` に移してからリンクにします。`~/.claude` に同じ名前のものがあれば、捨てずにプロファイルの `.cam-replaced/<時刻>/` に残します。
 
 ユーザーの MCP サーバーの正本は `~/.claude.json` の `mcpServers` です。cam は起動のたびに、次の順で同期します。
 
@@ -439,6 +439,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます
+- `themes` と `output-styles` が、`~/.claude` に無くても全プロファイルで共有される試験は `tests/share_dirs_test.sh` です。HOME を一時ディレクトリに替えて動かします
 - 過去に直した不具合は、`tests/property/` で property test にしてあります（issue #48）。一覧は `tests/property/bugs.toml` で、1行が壊れていた性質1つです。cam の試験は hypothesis で入力を作り、一時 HOME と PATH の先頭の偽の `security`・`curl`・`claude`・`launchctl` で動かします。走らせ方は `uv run --project tests/property pytest tests/property` です。CamBar の試験は `tests/property/cambar/run.sh --tree .` です。`HYPOTHESIS_PROFILE=thorough` を付けると、1つの試験で200通りの入力を試します
 - 直す前の版で落ちることは、`uv run --project tests/property python tests/property/before_after.py [ID ...]` で確かめます。直したコミットの親を `git archive` で一時ディレクトリに取り出し、同じ試験を走らせます。checkout はしません。ログは本体の checkout の `artifacts/issue-48/` に残ります
 - 起動用コマンドの前段（`cam sync <名前> --trust`、#84 より前の版では `cam trust` と `cam sync`）の時間は、`bench/launch_prefix.sh [回数] [比べる版]` で測ります。本物の設定を一時 HOME に写して、2つの版を交互に走らせます。前段の呼び方は、それぞれの版の起動用コマンドに合わせます
