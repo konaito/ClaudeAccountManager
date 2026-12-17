@@ -74,6 +74,17 @@ EOF
 rows_1202 | scenario expired "2026-12-02 20:35"
 rows_1202 | scenario refreshing "2026-12-02 20:35" '.refreshing = .refresh_targets'
 
+# 2026-12-17 18:18 の状況（issue #94）。coo と shared はトークンの期限切れで、控えは5時間以内（15:03 と 13:33）。
+# agent はログインの期限（refreshTokenExpiresAt）を過ぎ、Claude Code が loginEnded を書いた。dev は控えの無いログインの期限切れ
+scenario login_ended "2026-12-17 18:18" <<EOF
+agent cached 0 62.0 0 $(at "2026-12-19 10:00") $(at "2026-12-17 16:30") login_ended
+ceo ok 35.0 55.0 $(at "2026-12-17 20:00") $(at "2026-12-19 09:00") $(at "2026-12-17 18:18")
+coo cached 10.0 20.0 $(at "2026-12-17 20:00") $(at "2026-12-19 18:00") $(at "2026-12-17 15:03") expired
+cto ok 12.0 31.0 $(at "2026-12-17 21:00") $(at "2026-12-19 21:00") $(at "2026-12-17 18:18")
+dev notoken - - 0 0 0 login_ended
+shared cached 5.0 44.0 $(at "2026-12-17 19:00") $(at "2026-12-19 08:00") $(at "2026-12-17 13:33") expired
+EOF
+
 # 5時間枠が「不明」で、理由の文が短い行（issue #35）。coo は 429（limited）、dev は API から取れなかった（error）で、
 # どちらも控えが無い。理由の文を3列にまたがせると、Grid が名前と週次の列を縮め、メールが省略され、
 # ほかの行の週次のリセットが折り返していた。長い理由の行（期限切れで控えも無いもの）があると Grid が広がって隠れるので、入れない

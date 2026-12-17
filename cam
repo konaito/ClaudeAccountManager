@@ -1099,6 +1099,19 @@ oauth_of() {
     echo "$oauth"
 }
 
+# Claude Code がログインの期限切れを書いた項目（claudeAiOauth.loginEnded があり、トークンは空。2.1.351 の agent で確認）なら 0 を返す。
+# 項目の読み方は oauth_of と同じ。oauth_of はトークンの空な項目を返さないので、別に読む。
+login_ended_of() {
+    local svc="Claude Code-credentials"
+    if [[ -n "${CAM_TEST_KEYCHAIN:-}" ]]; then
+        jq -e '.claudeAiOauth.loginEnded | strings' "$CAM_TEST_KEYCHAIN/$1" >/dev/null 2>&1
+        return
+    fi
+    [[ -d "$PROFILES/$1" ]] && svc+="-$(printf %s "$PROFILES/$1" | shasum -a 256 | cut -c1-8)"
+    security find-generic-password -s "$svc" -a "$USER" -w 2>/dev/null \
+        | jq -e '.claudeAiOauth.loginEnded | strings' >/dev/null 2>&1
+}
+
 # 使用率を API から取り、「状態 5h 7d 5hのリセット 7dのリセット わけ Fable Fableのリセット」で出す。
 # 状態は ok（取れた）、limited（429 で断られた）、notoken（トークンが無いか期限切れ）、error（それ以外）。
 # ok 以外は数値の欄が「- - 0 0」と「- 0」になる。リセット時刻は epoch 秒で、不明は 0。わけが無いときは -。
@@ -1108,21 +1121,31 @@ oauth_of() {
 # limits の形が違うときは、Fable の欄だけを「- 0」にし、5時間枠と全モデルの週枠はそのまま使う。
 # トークンの期限（expiresAt、ミリ秒）を過ぎていれば、API を呼ばずに notoken を返し、わけの欄に expired を付ける。
 # 期限切れのトークンでも API は 401 でなく 429 を返すことがあり、limited と見分けられないため（issue #17）。
+# ログインの期限（refreshTokenExpiresAt）も過ぎていれば、わけを login_ended にする。トークンが空で loginEnded のある項目も同じ。
+# Claude Code 2.1.351 は、この期限を過ぎたログインを「reached its time limit and cannot be renewed」として更新しない（issue #94）。
 # /api/oauth/usage は公開されていない API で、低い頻度でも 429 を返すことがある。
 # CAM_TEST_API にファイルを渡すと、API を呼ばずにその中身を「本文、改行、HTTP の状態コード」として使う（試験用）。
 # ディレクトリを渡すと、その中の <名前> のファイルを同じように使う。
 # CAM_TEST_API_LOG にファイルを渡すと、API を呼ぶところまで進むたびに名前を1行足す（呼んだ回数を数える試験用）。
 usage_of() {
-    local oauth tok exp res code body line
+    local oauth tok exp rexp now res code body line
     oauth=$(oauth_of "$1")
-    # トークンと期限を1回の jq で読む（issue #47）。前の2回の読み方と同じく、読めなければどちらも空
-    tok="" exp=""
+    tok="" exp="" rexp=""
     if [[ -n "$oauth" ]]; then
-        { IFS= read -r tok; IFS= read -r exp; } < <(jq -r '(.accessToken // "" | tostring), "\(.expiresAt | numbers | floor)"' <<<"$oauth" 2>/dev/null) || true
+        { IFS= read -r tok; IFS= read -r exp; IFS= read -r rexp; } < <(jq -r '(.accessToken // "" | tostring),
+            "\(.expiresAt | numbers | floor)", "\(.refreshTokenExpiresAt | numbers | floor)"' <<<"$oauth" 2>/dev/null) || true
     fi
-    [[ -n "$tok" ]] || { echo "notoken - - 0 0 - - 0"; return 0; }
-    if [[ -n "$exp" ]] && (( exp / 1000 <= $(date +%s) )); then
-        echo "notoken - - 0 0 expired - 0"
+    if [[ -z "$tok" ]]; then
+        if login_ended_of "$1"; then echo "notoken - - 0 0 login_ended - 0"; else echo "notoken - - 0 0 - - 0"; fi
+        return 0
+    fi
+    now=$(date +%s)
+    if [[ -n "$exp" ]] && (( exp / 1000 <= now )); then
+        if [[ -n "$rexp" ]] && (( rexp / 1000 <= now )); then
+            echo "notoken - - 0 0 login_ended - 0"
+        else
+            echo "notoken - - 0 0 expired - 0"
+        fi
         return 0
     fi
     [[ -z "${CAM_TEST_API_LOG:-}" ]] || echo "$1" >>"$CAM_TEST_API_LOG"
@@ -1351,12 +1374,16 @@ choose_of() {
 }
 
 # 使用率が取れないときの理由。reason_of <状態> <名前> [わけ]
-# わけが expired なら、状態（notoken か cached）にかかわらず期限切れの理由を出す。
+# わけが expired か login_ended なら、状態（notoken か cached）にかかわらず期限切れの理由を出す。
 reason_of() {
-    if [[ "${3:-}" == expired ]]; then
-        echo "トークンの期限切れ。一度 $2 を起動するか、cam refresh $2 で更新できる"
-        return 0
-    fi
+    case "${3:-}" in
+        expired)
+            echo "トークンの期限切れ。CamBar が画面のついている間に更新する。すぐなら cam refresh $2"
+            return 0 ;;
+        login_ended)
+            echo "ログインの期限切れで、更新できない。$2 を起動して /login する"
+            return 0 ;;
+    esac
     case "$1" in
         limited) echo "API に断られた（429）。しばらくすると取れる" ;;
         notoken) echo "トークンが無いか期限切れ。一度 $2 を起動すると更新される" ;;
@@ -1382,7 +1409,7 @@ print_usage_rows() {
             fresh=1
         fi
         if [[ "$st" == cached ]]; then
-            if [[ "$why" == expired ]]; then
+            if [[ "$why" == expired || "$why" == login_ended ]]; then
                 note="  ※ $(date -r "$at" '+%H:%M') 時点の値（$(reason_of "$st" "$name" "$why")）"
             else
                 note="  ※ $(date -r "$at" '+%H:%M') 時点の値（API から取れなかった）"
@@ -1407,11 +1434,11 @@ print_usage_rows() {
 # seven_day_fable は Fable の週枠の使用率（issue #41）。分からないとき（Fable の週枠の無いプラン、前の版の控え）は null。
 # from_cache は、値を API から取らず控えから返したか（issue #51）。cached の行と、USAGE_FRESH_SECONDS 以内の控えを
 # 状態 ok で返した行（as_of は控えを取った時刻）で true。
-# reason は ok と cached では null。ただしトークンの期限切れの控え（cached）には期限切れの理由を入れる。
+# reason は ok と cached では null。ただしトークンかログインの期限切れの控え（cached）には期限切れの理由を入れる。
 # best は cam auto が選ぶコマンドで、選べないときは null。
 # choice は choose_of の結果（normal・fallback・none・unknown）。
 # next_available は choice が none のとき、いちばん早く戻るコマンドとその時刻（分からなければ null）。
-# refresh_targets は、トークンの期限切れで値の分からないコマンドの名前（auto_refresh_targets）。
+# refresh_targets は、トークンの期限切れのコマンドの名前（bar_refresh_targets）。
 # cam usage --json --refresh が更新する対象で、--json だけのときは出すだけで更新しない。
 # refreshing は、この JSON を出した後に cam が更新するコマンドの名前。--refresh の1件目にだけ入り、ほかは空。
 # $5 と $6 に、それぞれの名前を改行区切りで渡す。
@@ -1448,7 +1475,7 @@ usage_json() {
          | [range(0; length; 15) as $i | .[$i:$i + 15]
           | . as [$name, $email, $st, $reason, $why, $five, $seven, $r5, $r7, $at, $fable, $rf, $model, $msrc, $watch]
           | {name: $name, email: $email, status: $st,
-             reason: (if $st == "ok" or ($st == "cached" and $why != "expired") then null else $reason end),
+             reason: (if $st == "ok" or ($st == "cached" and $why != "expired" and $why != "login_ended") then null else $reason end),
              as_of: ($at | at),
              from_cache: ($st == "cached" or ($st == "ok" and $why == "fresh")),
              five_hour: ($five | num), seven_day: ($seven | num),
@@ -1477,7 +1504,7 @@ next_text() {
 # cam usage [--json [--refresh]]
 # cam usage と cam usage --json は読むだけで、トークンは更新しない。
 # cam usage --json --refresh はメニューバーのアプリ（CamBar）用の入口（issue #32）。JSON を1行に1件ずつ出す。
-#   トークンの期限切れで値の分からないコマンド（auto_refresh_targets。cam auto が更新するのと同じ対象）が
+#   トークンの期限切れのコマンド（bar_refresh_targets。cam auto と違い、5時間以内の控えがあっても更新する）が
 #   無ければ、1件だけ出して終わる。60秒以内の控え（USAGE_FRESH_SECONDS）は使わず、全コマンドの API を1回ずつ呼んで
 #   控えを書く（issue #51）。--json だけのときは、60秒以内の控えがあるコマンドの API を呼ばない。
 #   あれば、今の値を、refreshing に対象の名前を入れて先に1件出す（アプリは待たずに表示できる）。
@@ -1509,7 +1536,7 @@ cmd_usage() {
     USAGE_NOW=${CAM_TEST_NOW:-$(date +%s)}
     read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
     if [[ $json == 1 ]]; then
-        targets=$(auto_refresh_targets <<<"$rows")
+        targets=$(bar_refresh_targets <<<"$rows")
         if [[ $refresh == 0 ]]; then
             usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "" "$models"
             return 0
@@ -1522,7 +1549,7 @@ cmd_usage() {
             # 更新には数秒かかるので、選び直す前に時刻を取り直す
             USAGE_NOW=${CAM_TEST_NOW:-$(date +%s)}
             read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
-            targets=$(auto_refresh_targets <<<"$rows")
+            targets=$(bar_refresh_targets <<<"$rows")
         fi
         usage_json "$rows" "$mode" "$best" "$next_at" "$targets" "" "$models" -c
         return 0
@@ -2114,6 +2141,14 @@ refresh_one() {
 auto_refresh_targets() {
     awk -v now="${CAM_TEST_NOW:-$(date +%s)}" -v stale="$STALE_SECONDS" '
         $8 == "expired" && !($2 == "ok" || ($2 == "cached" && now - $7 <= stale)) { print $1 }'
+}
+
+# cam usage --json --refresh（CamBar）が更新するコマンドの名前を1行ずつ出す。入力は collect_usage の行。
+# 対象は、わけが expired（トークンの期限切れで、ログインは期限内）のコマンド全部。控えの古さは見ない（issue #94）。
+# auto_refresh_targets のように5時間以内の控えのあるコマンドを外すと、CamBar は最大5時間「期限切れ」と古い値を出し続け、
+# 本人が手で cam refresh を打つことになっていた。開いているセッションの無いアカウントは、ほかに更新する経路が無い。
+bar_refresh_targets() {
+    awk '$8 == "expired" { print $1 }'
 }
 
 # トークンの期限（expiresAt）が今より先なら 0 を返す

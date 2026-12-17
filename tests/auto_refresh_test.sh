@@ -169,13 +169,13 @@ check "失敗: 1回走らせる" "$(calls)" "1"
 check "失敗: 失敗の行を出す" "$(err_lines '^cam: .*cam refresh bb.*更新されなかった')" "1"
 check "失敗: 止めずに判定できないときの選び方で起動する" "$(launched) $(cat "$tmp/rc")" "launched aa -p x 0"
 
-# 8. refresh token の期限切れは refresh_one が飛ばす。止めずに選ぶ
+# 8. ログインの期限（refreshTokenExpiresAt）切れは更新できないので、対象にしない（issue #94）。止めずに選ぶ
 setup aa bb
 key aa $((NOW + 3600)); api aa 95.0
 key bb $((NOW - 60)) $((NOW - 1)); api bb 10.0
 run_auto
 check "refresh token 切れ: 走らせない" "$(calls)" "0"
-check "refresh token 切れ: 飛ばした理由を出す" "$(err_lines '^cam: .*cam refresh bb.*飛ばした')" "1"
+check "refresh token 切れ: 更新を試さない" "$(err_lines '^cam: .*cam refresh bb')" "0"
 check "refresh token 切れ: 止めずに aa を起動する" "$(launched)" "launched aa -p x"
 
 # 9. 更新はできたが取り直しが 429 でも、止めずに選ぶ

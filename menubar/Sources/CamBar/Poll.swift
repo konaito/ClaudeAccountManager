@@ -5,9 +5,23 @@ import CoreGraphics
 
 // LaunchAgent の標準エラー（~/Library/Logs/cam-menubar.err.log）に、時刻を付けて1行残す
 func logLine(_ text: String) {
+    reopenLogIfUnlinked()
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd HH:mm:ss"
     FileHandle.standardError.write("\(f.string(from: Date())) \(text)\n".data(using: .utf8)!)
+}
+
+// ~/Library/Logs を掃除するアプリがログを消すと、launchd が開いた標準エラーはリンク数0のファイルを指したままになり、
+// 書いた行を誰も読めない（2026-12-17、3日動いていた CamBar の fd 2 がリンク数0だった。issue #94）。
+// 標準エラーがリンク数0の通常のファイルのときだけ、install.sh の StandardErrorPath と同じ場所に開き直す。
+func reopenLogIfUnlinked() {
+    var st = stat()
+    guard fstat(STDERR_FILENO, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 0 else { return }
+    let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+    let fd = open(home + "/Library/Logs/cam-menubar.err.log", O_WRONLY | O_APPEND | O_CREAT, 0o644)
+    guard fd >= 0 else { return }
+    dup2(fd, STDERR_FILENO)
+    close(fd)
 }
 
 // 画面の状態。更新（claude -p /usage）を走らせてよいのは、画面がついているときだけにする。
