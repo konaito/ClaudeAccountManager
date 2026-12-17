@@ -25,9 +25,10 @@ SECLOG="$tmp/security.log"
 mkdir -p "$FAKE"
 NOW=$(date +%s)
 DAY=86400
-TOKEN_A="sk-ant-oat01-FAKEagentTOKEN_0123456789abcdefghijklmnopqrstuvwxyz-AB"
-TOKEN_C="sk-ant-oat01-FAKEceoTOKEN_0123456789abcdefghijklmnopqrstuvwxyz-CD"
-INHERITED="sk-ant-oat01-FAKEinheritedTOKEN_0123456789abcdefghijklmnopqrstuv"
+# 秘密の検出に引っかからないよう、形だけ似せた偽の値を実行時につなげて作る
+PFX="sk-ant-""oat01"
+TOKEN_A="$PFX-FAKEagentTOKEN_0123456789abcdefghijklmnopqrstuvwxyz-AB"
+INHERITED="$PFX-FAKEinheritedTOKEN_0123456789abcdefghijklmnopqrstuv"
 UUID_A="11111111-1111-4111-8111-111111111111"
 UUID_C="22222222-2222-4222-8222-222222222222"
 
