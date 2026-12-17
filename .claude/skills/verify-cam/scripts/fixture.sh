@@ -4,7 +4,8 @@
 #   $FX/home      偽の HOME（シーンごとに作り直す）
 #   $FX/kc        Keychain の代わり（CAM_TEST_KEYCHAIN）。コマンド名ごとに claudeAiOauth の JSON
 #   $FX/api       使用率の API の代わり（CAM_TEST_API）。コマンド名ごとに「本文、改行、HTTP の状態コード」
-#   $FX/fakebin   PATH の先頭に置く偽物（claude、date、uuidgen）
+#   $FX/fakebin   PATH の先頭に置く偽物（claude、date、uuidgen、security）
+#   $FX/sec       偽の security が読み書きする Keychain の代わり。<サービス>/<アカウント> のファイル（setup-token の項目。issue #95）
 #   $FX/work      cam を走らせる作業フォルダ（.claude/settings.json を置くシーンがある）
 # 時刻は FIXED_NOW に固定する。偽の date は「date +%s」だけを FIXED_NOW にし、ほかは /bin/date に渡す。
 # 偽の uuidgen は FIXED_UUID を出す。cam auto が新しいセッションに足す --session-id と --name の値を決めるため。
@@ -24,7 +25,21 @@ fx_init() {
     printf '#!/bin/sh\n# cam-verify-fake-date\nif [ "$#" = 1 ] && [ "$1" = +%%s ]; then echo %s; else exec /bin/date "$@"; fi\n' \
         "$FIXED_NOW" >"$FX/fakebin/date"
     printf '#!/bin/sh\n# cam-verify-fake-uuidgen\necho %s\n' "$FIXED_UUID" >"$FX/fakebin/uuidgen"
-    chmod +x "$FX/fakebin/claude" "$FX/fakebin/date" "$FX/fakebin/uuidgen"
+    # 偽の security。find-generic-password と delete-generic-password の -s と -a だけを読み、$FX/sec のファイルを使う
+    cat >"$FX/fakebin/security" <<EOS
+#!/bin/bash
+# cam-verify-fake-security
+echo "\$*" >>"$FX/security_calls"
+s="" a=""; cmd="\${1:-}"; shift
+while [[ \$# -gt 0 ]]; do case "\$1" in -s) s="\$2"; shift 2 ;; -a) a="\$2"; shift 2 ;; *) shift ;; esac; done
+f="$FX/sec/\$s/\$a"
+case "\$cmd" in
+    find-generic-password) [[ -f "\$f" ]] || exit 44; cat "\$f"; echo ;;
+    delete-generic-password) [[ -f "\$f" ]] || exit 44; rm -f "\$f" ;;
+    *) echo "偽の security: \$cmd は扱わない" >&2; exit 2 ;;
+esac
+EOS
+    chmod +x "$FX/fakebin/claude" "$FX/fakebin/date" "$FX/fakebin/uuidgen" "$FX/fakebin/security"
     export PATH="$FX/fakebin:$PATH" TZ=Asia/Tokyo
     export CAM_TEST_KEYCHAIN="$FX/kc" CAM_TEST_API="$FX/api" CAM_TEST_PS="$FX/ps" CAM_TEST_NOW=$FIXED_NOW
     export CAM_TEST_MANAGED_SETTINGS="$FX/managed-settings.json"
@@ -40,6 +55,7 @@ guard() {
     [[ "$(command -v claude)" == "$FX/fakebin/claude" ]] || { echo "中断: claude が偽物を指していない" >&2; exit 2; }
     [[ "$(command -v date)" == "$FX/fakebin/date" ]] || { echo "中断: date が偽物を指していない" >&2; exit 2; }
     [[ "$(command -v uuidgen)" == "$FX/fakebin/uuidgen" ]] || { echo "中断: uuidgen が偽物を指していない" >&2; exit 2; }
+    [[ "$(command -v security)" == "$FX/fakebin/security" ]] || { echo "中断: security が偽物を指していない" >&2; exit 2; }
     for f in "$HOME/.cam/bin"/*; do
         grep -qx "$MARK" "$f" || { echo "中断: 偽物ではない起動用コマンドがある: $f" >&2; exit 2; }
     done
@@ -82,6 +98,13 @@ pick() {  # pick <名前> <モデル>。/model の保存の控え
         >"$HOME/.cam/profiles/$1/cache/model-catalog/$ORG-$scope-cc.json"
 }
 
+# st <名前> <発行日の何日前>。setup-token の目印と、偽の Keychain の項目を置く（issue #95）。トークンは形だけ似せた偽の値
+st() {
+    mkdir -p "$HOME/.cam/setup-token" "$FX/sec/cam-setup-token"
+    echo "$((FIXED_NOW - $2 * 86400)) $((FIXED_NOW - $2 * 86400)) $(uuid_of "$1")" >"$HOME/.cam/setup-token/$1"
+    printf '%s' "sk-ant-""oat01-FAKE$1TOKEN_0123456789abcdefghijklmnopqrstuvwxyz" >"$FX/sec/cam-setup-token/$1"
+}
+
 # scene <名前>。偽の HOME、Keychain、API をそのシーンの形に作り直す
 #   mixed     小数の使用率、limited（429）、notoken、expired（控えあり・なし）、cached、error、--default のコマンド
 #   badjson   壊れた .claude.json、空の .claude.json、無い .claude.json、値が2つの .claude.json、メールが文字列でないもの、
@@ -90,9 +113,11 @@ pick() {  # pick <名前> <モデル>。/model の保存の控え
 #   limit     全部が上限（cam auto は起動せずに終わる）
 #   fallback  保護枠を使う候補しか無く、期限切れのコマンドがある（cam auto と --refresh が更新を試す）
 #   fresh     60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
+#   setup_token  setup-token のコマンド（issue #95）。aa は10日前に発行し /login の資格情報は期限切れ、bb は /login で 429、
+#             cc は350日前に発行（期限の30日前を切った）、dd は400日前に発行（見込みの期限を過ぎた）、main は --default
 #   prefix_*  起動用コマンドの前段（cam trust と cam sync）のシーン（issue #82）。prefix_base の説明を見る
 scene() {
-    rm -rf "$HOME" "$FX/kc" "$FX/api" "$FX/work/.claude" "$FX/work/.git" "$FX/claude_calls" "$CAM_TEST_MANAGED_SETTINGS"
+    rm -rf "$HOME" "$FX/kc" "$FX/api" "$FX/sec" "$FX/security_calls" "$FX/work/.claude" "$FX/work/.git" "$FX/claude_calls" "$CAM_TEST_MANAGED_SETTINGS"
     mkdir -p "$HOME/.cam/bin" "$HOME/.cam/profiles" "$HOME/.claude/projects/p" "$FX/kc" "$FX/api"
     : >"$FX/ps"
     case "$1" in
@@ -193,6 +218,13 @@ scene() {
             for f in "$HOME/.claude.json" "$HOME/.cam/profiles"/*/.claude.json; do
                 jq --arg w "$FX/work" '.projects[$w].hasTrustDialogAccepted = true' "$f" >"$f.t" && mv "$f.t" "$f"
             done
+            ;;
+        setup_token)
+            cmd aa; login aa "$HOME/.cam/profiles/aa/.claude.json"; key aa -3600; api aa 200 5.0 10.0; st aa 10
+            cmd bb; login bb "$HOME/.cam/profiles/bb/.claude.json"; key bb 3600; api bb 429
+            cmd cc; login cc "$HOME/.cam/profiles/cc/.claude.json"; key cc 3600; st cc 350
+            cmd dd; login dd "$HOME/.cam/profiles/dd/.claude.json"; key dd 3600; st dd 400
+            cmd main default; login main "$HOME/.claude.json"; key main 3600; api main 200 40.0 50.0
             ;;
         prefix_model)
             prefix_base
