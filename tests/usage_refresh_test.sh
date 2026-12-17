@@ -161,15 +161,20 @@ check "対象なし: refreshing と refresh_targets は空" "$(doc 0 '[.refreshi
 check "対象なし: API は1回ずつ" "$(api_calls)" "aa:1 bb:1 "
 check "対象なし: stderr に何も出さない" "$(wc -c <"$tmp/err" | tr -d ' ')" "0"
 
-# 4. 期限切れでも5時間以内の控えがあれば対象にしない（値は分かっている）
+# 4. 期限切れなら、5時間以内の控えがあっても対象にする（issue #94）。
+#    cam auto は控えの値で選べるので更新しないが、CamBar は控えのまま「期限切れ」と出し続け、本人が cam refresh を打っていた
 setup aa bb
 key aa $((NOW + 3600)); api aa 95.0
 key bb $((NOW - 60)); api bb 10.0
 cache bb $((NOW - 600))
 run usage --json --refresh
-check "新しい控えの期限切れ: 更新しない" "$(calls) $(docs)" "0 1"
-check "新しい控えの期限切れ: 控えの値を出し、対象は空" "$(acct 0 bb) $(doc 0 '.refresh_targets')" '["cached",30] []'
-check "新しい控えの期限切れ: 期限切れの bb の API は呼ばない" "$(api_calls)" "aa:1 "
+check "新しい控えの期限切れ: 1件目は控えの値で、更新の対象" "$(acct 0 bb) $(doc 0 '[.refresh_targets, .refreshing]')" '["cached",30] [["bb"],["bb"]]'
+check "新しい控えの期限切れ: bb を1回だけ更新する" "$(calls) $(called)" "1 bb "
+check "新しい控えの期限切れ: 2件目は取り直した値で、対象から消える" "$(acct 1 bb) $(doc 1 '[.refresh_targets, .refreshing]')" '["ok",10] [[],[]]'
+check "新しい控えの期限切れ: API は aa も bb も1回だけ呼ぶ" "$(api_calls)" "aa:1 bb:1 "
+key bb $((NOW - 60)); cache bb $((NOW - 600))
+run usage --json
+check "新しい控えの期限切れ: --json だけでも対象に出し、更新はしない" "$(doc 0 '.refresh_targets') $(calls)" '["bb"] 1'
 
 # 5. 期限切れが2つあれば、コマンド順に1つずつ更新する。対象でない cc の API は呼び直さない
 setup aa bb cc
@@ -264,12 +269,30 @@ run usage --json --refresh
 check "期限の前（claude あり）: 対象にせず、更新を走らせない" "$(calls) $(docs) $(doc 0 '[.refresh_targets, .refreshing]')" '0 1 [[],[]]'
 check "期限の前（claude あり）: stderr に何も出さない" "$(wc -c <"$tmp/err" | tr -d ' ')" "0"
 
-# 9. refresh token の期限切れは refresh_one が飛ばす
+# 9. ログインの期限（refreshTokenExpiresAt）を過ぎたコマンドは、更新できないので対象にしない（issue #94）。
+#    対象にすると、5分ごとに「更新中…」と refresh_one の飛ばした行がくり返される。理由は /login が要ると出す
 setup aa bb
 key aa $((NOW + 3600)); api aa 95.0
 key bb $((NOW - 60)) $((NOW - 1)); api bb 10.0
 run usage --json --refresh
-check "refresh token 切れ: 走らせず、/login を案内する" "$(calls) $(err_lines '^cam: .*cam refresh bb.*飛ばした.*/login')" "0 1"
+check "ログインの期限切れ: 対象にせず、更新を走らせない" "$(calls) $(docs) $(doc 0 '[.refresh_targets, .refreshing]')" '0 1 [[],[]]'
+check "ログインの期限切れ: 理由は /login が要る" "$(doc 0 '.accounts[] | select(.name == "bb") | [.status, (.reason | test("/login"))]')" '["notoken",true]'
+check "ログインの期限切れ: stderr に何も出さない" "$(wc -c <"$tmp/err" | tr -d ' ')" "0"
+cache bb $((NOW - 600))
+run usage --json --refresh
+check "ログインの期限切れと控え: 控えの値を出し、理由は /login が要る" \
+    "$(doc 0 '.accounts[] | select(.name == "bb") | [.status, (.reason | test("/login"))]') $(calls)" '["cached",true] 0'
+run usage
+check "ログインの期限切れ: cam usage の行も /login を案内する" "$(grep -c 'bb .*/login' "$tmp/out")" "1"
+
+#    Claude Code がログインの期限切れを書いた後（loginEnded、トークンは空、expiresAt は 0）も、/login が要ると出す
+setup aa bb
+key aa $((NOW + 3600)); api aa 95.0
+printf '{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"refreshTokenExpiresAt":%s,"loginEnded":"time_limit"}}\n' \
+    "$(( (NOW - 3600) * 1000 ))" >"$CAM_TEST_KEYCHAIN/bb"
+run usage --json --refresh
+check "loginEnded: 対象にせず、理由は /login が要る" \
+    "$(calls) $(doc 0 '.refresh_targets') $(doc 0 '.accounts[] | select(.name == "bb") | [.status, (.reason | test("/login"))]')" '0 [] ["notoken",true]'
 
 # 10. 更新はできたが取り直しが 429 でも、止めずに2件目を出す
 setup aa bb

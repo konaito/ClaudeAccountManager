@@ -227,4 +227,16 @@ check "動いている claude: ログの行に動いていた数を時刻つき�
     "$(err_lines "${STAMP}cam: .*cam refresh bb.*更新した（期限 .* まで。claude が 2 個動いていた）$")" "1"
 check "動いている claude: 「個動いていた」で引けるのはその1行だけ" "$(err_lines '個動いていた')" "1"
 
+# 10. ~/Library/Logs の掃除でログが消されても、同じ場所に開き直して残す（issue #94）。
+#     launchd が開いた標準エラーは消されたファイル（リンク数0）を指したままになり、書いた行を誰も読めなかった。
+#     標準エラーを開いてから消し、CamBar を起動する。画面が消えている読み取りは、飛ばした行を1行残す
+scene
+mkdir -p "$HOME/Library/Logs"
+LOGF="$HOME/Library/Logs/cam-menubar.err.log"
+guard fake
+(exec 2>"$LOGF"; rm -f "$LOGF"; exec "$BIN" --poll --display off >"$tmp/out" </dev/null)
+check "ログが消された後: 同じ場所に開き直し、飛ばした行を残す" \
+    "$(grep -c "${STAMP}画面が消えているので、期限切れのトークンの更新を飛ばした" "$LOGF" 2>/dev/null || echo none)" "1"
+check "ログが消された後: 読み取りは続ける" "$(out_lines)" "1"
+
 exit $fail
