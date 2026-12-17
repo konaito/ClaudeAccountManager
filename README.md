@@ -380,7 +380,33 @@ setup-token のコマンドは、`cam refresh`、`cam auto` での更新、メ�
 
 ### 使用率
 
-setup-token のトークンでは、cam が使う `/api/oauth/usage` が 403（`oauth_scope_insufficient`、`user:profile` の scope が要る）を返します。setup-token のトークンは `user:inference` の scope しか持たないためです。cam は setup-token のコマンドではこの API を呼ばず、使用率を「不明」として出します。`cam auto` は、ほかに使えるコマンドが無いときだけ、このコマンドを選びます。
+setup-token のトークンでは、cam が使う `/api/oauth/usage` が 403（`oauth_scope_insufficient`、`user:profile` の scope が要る）を返します。setup-token のトークンは `user:inference` の scope しか持たないためです。cam は setup-token のコマンドではこの API を呼ばず、Claude Code が statusline に渡す JSON の `rate_limits`（5時間枠と7日枠）を読みます。Claude Code は推論の応答で知った使用率をここに入れます。setup-token のセッションでも入ることを、2026-12-17 に1回のやり取りで確かめました。
+
+statusline の JSON を読めるようにするには、`settings.json` の `statusLine` に `cam-statusline` を置きます。`cam-statusline` は受け取った JSON を `~/.cam/statusline/<セッションID>.json` に写し、引数があればそのコマンドに同じ JSON を渡して、その出力を statusline に出します。今の statusline の表示はそのまま残ります。cam 本体は呼びません。
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/Documents/cam/cam-statusline ~/.claude/statusline-command.sh"
+  }
+}
+```
+
+今の statusline が無ければ、引数を付けずに置きます（statusline には何も出ません）。自分の statusline の台本で、同じ JSON を1行のまま `<セッションID>.json` に保存しているなら、その置き場を `CAM_STATUSLINE_DIRS`（`:` 区切り）で渡します。既定では `~/.cam/statusline` と `~/.claude/state/statusline` を読みます。
+
+cam は次の決まりで読みます。
+
+- どのコマンドの値かは、JSON の `transcript_path`（`~/.cam/profiles/<名前>/projects/…`）で見分けます。`transcript_path` の会話の記録が無い写しと、5時間枠か7日枠の欠けた写しは使いません
+- 値を見た時刻は、会話の記録の更新時刻にします。写しのファイルは、使っていないセッションでも statusline の更新のたびに書き直されるので、その更新時刻は使いません
+- statusline の値は整数で、同じ時刻の API の値より1小さいことが多いです（2026-12-17 の5アカウントで、36 と 37.0 など）。使えないアカウントを使えると判定しないよう、1を足して読みます。100 は超えません。リセット前の窓の 0 は 1 になります
+- 枠ごとに、リセット時刻が今より先の値のうち、いちばん大きい値とそのリセット時刻を使います。窓の中の使用率は減らないので、いちばん新しい値と同じになります。リセット時刻を過ぎた値しか無い枠は、0% でリセット時刻は分からないとします
+- API の控えと違い、見てから5時間を過ぎても、値の分かるコマンドとして `cam auto` の選び方に入れます。statusline の値は、待っても取り直せないためです。取り直せるのは、そのコマンドを使ったときだけです
+- 見た後にこの Mac の外（別の機械、claude.ai、statusline を出さない `claude -p`）で使った分は入りません。`cam usage` とメニューバーは、値の横に見た時刻を出します
+- 写しが無いコマンドは「不明」になります。一度起動して1回やり取りすると出ます
+- 7日より前に書かれた写しは読みません。7日枠のリセットを過ぎた値しか入っていないためです。`cam-statusline` は、新しいセッションの最初の1回で7日より前の写しを消します
+
+Fable の週枠は statusline に無いので分かりません。`/login` のときに API から取った控えの Fable の週枠が 100% なら、そのリセット時刻までは上限として扱います。それ以外は分からないとし、`cam auto` は Fable の週枠では候補から外しません。そのため、Fable で起動すると、Fable の週枠が上限のアカウントを選ぶことがあります（2026-12-02 に、`cam auto` が Fable の週枠 100% のアカウントを選んで止まったことがあります）。`cam auto` は、Fable で起動するとき（モデルが決まらないときを含む）に、選んだ setup-token のコマンドの Fable の週枠が分からなければ、その旨を1行出します。Fable の上限で止まったら、`cam auto --model opus` で別のモデルにするか、別のコマンドで起動し直します。
 
 ### 使えなくなるもの
 
@@ -507,7 +533,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます
-- setup-token のコマンドの試験は `tests/setup_token_test.sh` です。HOME を一時ディレクトリに替え、Keychain の代わりのファイルを読み書きする偽の `security` と、環境変数を書き残す偽の `claude` を PATH の先頭に置いて、登録、持ち主の確かめ、起動の環境、継いだ変数の除去、`cam usage`、`cam auto`、`cam refresh` を確かめます
+- setup-token のコマンドの試験は `tests/setup_token_test.sh` です。HOME を一時ディレクトリに替え、Keychain の代わりのファイルを読み書きする偽の `security` と、環境変数を書き残す偽の `claude` を PATH の先頭に置いて、登録、持ち主の確かめ、起動の環境、継いだ変数の除去、statusline の写しからの使用率の読み方（1を足すこと、見た時刻、リセット後の値の捨て方、使わない写し）、`cam usage`、`cam auto`、`cam refresh`、`cam-statusline` を確かめます
 - `themes` と `output-styles` が、`~/.claude` に無くても全プロファイルで共有される試験は `tests/share_dirs_test.sh` です。HOME を一時ディレクトリに替えて動かします
 - 過去に直した不具合は、`tests/property/` で property test にしてあります（issue #48）。一覧は `tests/property/bugs.toml` で、1行が壊れていた性質1つです。cam の試験は hypothesis で入力を作り、一時 HOME と PATH の先頭の偽の `security`・`curl`・`claude`・`launchctl` で動かします。走らせ方は `uv run --project tests/property pytest tests/property` です。CamBar の試験は `tests/property/cambar/run.sh --tree .` です。`HYPOTHESIS_PROFILE=thorough` を付けると、1つの試験で200通りの入力を試します
 - 直す前の版で落ちることは、`uv run --project tests/property python tests/property/before_after.py [ID ...]` で確かめます。直したコミットの親を `git archive` で一時ディレクトリに取り出し、同じ試験を走らせます。checkout はしません。ログは本体の checkout の `artifacts/issue-48/` に残ります

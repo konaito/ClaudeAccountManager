@@ -105,6 +105,15 @@ st() {
     printf '%s' "sk-ant-""oat01-FAKE$1TOKEN_0123456789abcdefghijklmnopqrstuvwxyz" >"$FX/sec/cam-setup-token/$1"
 }
 
+# sl <名前> <セッション> <5h%> <5hのリセット> <7d%> <7dのリセット> <会話の記録の mtime>。statusline の写しと会話の記録を置く
+sl() {
+    local tr="$HOME/.cam/profiles/$1/projects/-w/$2.jsonl" d="$HOME/.claude/state/statusline"
+    mkdir -p "$d" "$(dirname "$tr")"
+    echo '{}' >"$tr"; touch -t "$(/bin/date -r "$7" +%Y%m%d%H%M.%S)" "$tr"
+    printf '{"session_id":"%s","transcript_path":"%s","rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' \
+        "$2" "$tr" "$3" "$4" "$5" "$6" >"$d/$2.json"
+}
+
 # scene <名前>。偽の HOME、Keychain、API をそのシーンの形に作り直す
 #   mixed     小数の使用率、limited（429）、notoken、expired（控えあり・なし）、cached、error、--default のコマンド
 #   badjson   壊れた .claude.json、空の .claude.json、無い .claude.json、値が2つの .claude.json、メールが文字列でないもの、
@@ -113,8 +122,9 @@ st() {
 #   limit     全部が上限（cam auto は起動せずに終わる）
 #   fallback  保護枠を使う候補しか無く、期限切れのコマンドがある（cam auto と --refresh が更新を試す）
 #   fresh     60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
-#   setup_token  setup-token のコマンド（issue #95）。aa は10日前に発行し /login の資格情報は期限切れ、bb は /login で 429、
-#             cc は350日前に発行（期限の30日前を切った）、dd は400日前に発行（見込みの期限を過ぎた）、main は --default
+#   setup_token  setup-token のコマンド（issue #95）。aa は10日前に発行し /login の資格情報は期限切れで、30分前に statusline で
+#             5h 41%・7d 54% を見た写しがある。bb は /login で 429。cc は350日前に発行（期限の30日前を切った）で写しが無い。
+#             dd は400日前に発行（見込みの期限を過ぎた）。main は --default
 #   prefix_*  起動用コマンドの前段（cam trust と cam sync）のシーン（issue #82）。prefix_base の説明を見る
 scene() {
     rm -rf "$HOME" "$FX/kc" "$FX/api" "$FX/sec" "$FX/security_calls" "$FX/work/.claude" "$FX/work/.git" "$FX/claude_calls" "$CAM_TEST_MANAGED_SETTINGS"
@@ -221,6 +231,7 @@ scene() {
             ;;
         setup_token)
             cmd aa; login aa "$HOME/.cam/profiles/aa/.claude.json"; key aa -3600; api aa 200 5.0 10.0; st aa 10
+            sl aa s1 41 $((FIXED_NOW + 3600)) 54 $((FIXED_NOW + 5 * 86400)) $((FIXED_NOW - 1800))
             cmd bb; login bb "$HOME/.cam/profiles/bb/.claude.json"; key bb 3600; api bb 429
             cmd cc; login cc "$HOME/.cam/profiles/cc/.claude.json"; key cc 3600; st cc 350
             cmd dd; login dd "$HOME/.cam/profiles/dd/.claude.json"; key dd 3600; st dd 400

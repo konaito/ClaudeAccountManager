@@ -22,7 +22,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
   - `limit`: 全部が上限
   - `fallback`: 保護枠を使う候補しか無く、期限切れのコマンドがある（更新を試す）
   - `fresh`: 60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
-  - `setup_token`: setup-token のコマンド（issue #95）。aa は10日前に発行し /login の資格情報は期限切れ、bb は /login で 429、cc は期限の30日前を切った、dd は見込みの期限を過ぎた
+  - `setup_token`: setup-token のコマンド（issue #95）。aa は10日前に発行し /login の資格情報は期限切れで、statusline の写しがある。bb は /login で 429、cc は期限の30日前を切っていて写しが無い、dd は見込みの期限を過ぎた
   - `prefix_*`（12個）: 起動用コマンドの前段のシーン。`prefix_first`（共通の値の控えが無い初回）、`prefix_adopt`（プロファイルにだけある MCP）、`prefix_ledger_space`・`prefix_ledger_empty`・`prefix_ledger_odd`（cam の書く形でない台帳、空の台帳、大元から消した名前）、`prefix_conflict`（共通の値が2つのファイルで別々に変わった）、`prefix_fresh`（`.claude.json` の無いプロファイル）、`prefix_badjson`、`prefix_lock`（ロックを別の cam が持つ）、`prefix_trusted`（作業フォルダが信頼済みの git の中）、`prefix_model`（settings.json に model が無い）、`prefix_upgrade`（前の版の起動用コマンド）。中身は `fixture.sh` の `prefix_base` と `scene`
 
 ## Doctor

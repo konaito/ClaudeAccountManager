@@ -152,6 +152,9 @@ struct UsageView: View {
                 }
                 if a.status == "cached", let asOf = a.as_of {
                     Text(asOfText(asOf, now: now) + " 時点の値").font(.system(size: 10)).foregroundStyle(.orange)
+                } else if a.status == "ok", a.auth == "setup-token", let asOf = a.as_of {
+                    // statusline で見た値に1を足したもの（issue #95）。観測の後に使った分は入らないので、見た時刻を出す
+                    Text(asOfText(asOf, now: now) + " に statusline で見た値").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
             if a.five_hour == nil {

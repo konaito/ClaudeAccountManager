@@ -1439,14 +1439,96 @@ usage_row() {
     echo "$name $st - - 0 0 0 $why - 0"
 }
 
-# setup-token のコマンドの行。/api/oauth/usage は setup-token に 403（oauth_scope_insufficient、user:profile が要る）を返すので呼ばない
+# setup-token のコマンドの使用率は statusline の入力の控えから読む（issue #95）。/api/oauth/usage は setup-token に
+# 403（oauth_scope_insufficient、user:profile が要る）を返す。Claude Code は statusline に渡す JSON の rate_limits に、
+# 推論の応答で知った5時間枠と7日枠を入れる（setup-token でも入ることを 2026-12-17 に coo で確かめた）。
+# 控えは <session_id>.json の1行の JSON で、この repo の cam-statusline か、同じ形で写す statusline の台本が書く。
+# CAM_STATUSLINE_DIRS（: 区切り）で置き場を変えられる
+STATUSLINE_DIRS="${CAM_STATUSLINE_DIRS:-$CAM_HOME/statusline:$MASTER/state/statusline}"
+# statusline の used_percentage は整数で、同じ時刻の API の値より1小さいことが多い（2026-12-17 の5アカウントで 36 対 37.0 など）。
+# 上限に届いたアカウントを使えると判定しないよう、1を足して読む（100 で止める）
+STATUSLINE_BIAS=1
+
+# statusline の控えから、プロファイルのコマンドごとに「名前 5h 5hのリセット 7d 7dのリセット 観測した時刻」を出す。
+# どのコマンドの値かは transcript_path（<プロファイル>/projects/…）で見分ける。観測した時刻は transcript の mtime にする。
+# 控えのファイルは、動いていないセッションでも statusline の更新のたびに書き直されるので、mtime は観測した時刻にならない。
+# transcript が無い控えと、5時間枠か7日枠の欠けた控えは使わない。枠ごとに、リセット時刻が今より先の値のうち、
+# いちばん大きい値とそのリセット時刻を取る。窓の中の使用率は減らないので、いちばん新しい観測と同じ値になる。
+# リセット前の窓が2つ以上あるのは、#95 より前に継いだトークンで別のアカウントの値が混じったときだけなので、
+# そのときも大きいほうを取る（使えないアカウントを使えると判定しない側）。
+# リセット時刻を過ぎた値しか無い枠は 0、リセット時刻 0 にする
+statusline_rows() {
+    local now="$1" d
+    local -a dirs=()
+    local IFS=:
+    for d in $STATUSLINE_DIRS; do
+        [[ -n "$d" && -d "$d" ]] && dirs+=("$d")
+    done
+    unset IFS
+    [[ ${#dirs[@]} -gt 0 ]] || return 0
+    find "${dirs[@]}" -maxdepth 1 -type f -name '*.json' -mtime -8 -print0 2>/dev/null | xargs -0 awk 1 2>/dev/null \
+        | jq -R -r --arg p "$PROFILES/" 'fromjson? | objects | select(.rate_limits | type == "object")
+            | select([.rate_limits.five_hour, .rate_limits.seven_day] | all(type == "object"
+                and (.used_percentage | type) == "number" and (.resets_at | type) == "number"))
+            | (.transcript_path | strings | select(startswith($p))) as $t
+            | ($t[($p | length):] | split("/")) as $s
+            | select(($s | length) > 2 and $s[1] == "projects" and ($s[0] | test("^[a-z][a-z0-9_-]*$")))
+            | def w($k): .rate_limits[$k] | if type == "object" and (.used_percentage | type) == "number"
+                  and (.resets_at | type) == "number" then "\(.used_percentage) \(.resets_at | floor)" else "- 0" end;
+            "\($s[0])\t\($t)\t\(w("five_hour"))\t\(w("seven_day"))"' 2>/dev/null >"$SL_TMP/obs" || true
+    [[ -s "$SL_TMP/obs" ]] || return 0
+    cut -f2 "$SL_TMP/obs" | LC_ALL=C sort -u | tr '\n' '\0' | xargs -0 stat -f '%m%t%N' 2>/dev/null >"$SL_TMP/mtime" || true
+    [[ -s "$SL_TMP/mtime" ]] || return 0
+    awk -F'\t' -v now="$now" -v bias="$STATUSLINE_BIAS" '
+        FNR == NR { m[$2] = $1; next }
+        !($2 in m) { next }
+        {
+            n = $1; if (!(n in at) || m[$2] > at[n]) at[n] = m[$2]
+            split($3, f, " "); split($4, s, " ")
+            if (f[1] != "-" && f[2] + 0 > now + 0 && (!(n in fu) || f[1] + 0 > fu[n] || (f[1] + 0 == fu[n] && f[2] + 0 > fr[n]))) { fu[n] = f[1] + 0; fr[n] = f[2] + 0 }
+            if (s[1] != "-" && s[2] + 0 > now + 0 && (!(n in su) || s[1] + 0 > su[n] || (s[1] + 0 == su[n] && s[2] + 0 > sr[n]))) { su[n] = s[1] + 0; sr[n] = s[2] + 0 }
+        }
+        function adj(v) { v += bias; return v > 100 ? 100 : v }
+        END {
+            for (n in at) printf "%s %s %d %s %d %d\n", n, (n in fu) ? adj(fu[n]) : 0, fr[n] + 0, (n in su) ? adj(su[n]) : 0, sr[n] + 0, at[n]
+        }' "$SL_TMP/mtime" "$SL_TMP/obs"
+}
+
+# setup-token のコマンドの行。statusline の控えの値を状態 ok、わけ statusline、取った時刻を観測した時刻で出す。
+# API の控え（cached）と違い、観測から STALE_SECONDS を過ぎても値の分かるコマンドとして扱う。statusline の値は
+# 待っても取り直せず、取り直せるのはそのコマンドを使ったときだけだから。窓の中の使用率は減らないので、
+# リセット前の値は今の値の下限になり、リセットを過ぎた枠は statusline_rows が 0 にする。
+# 観測の後にこの Mac の外（別の機械、claude.ai、statusline を出さない claude -p）で使った分は見えない。
+# Fable の週枠は statusline に無いので分からない（-）。ただし /login のときに API から取った控えの Fable の週枠が
+# 100% なら、そのリセット時刻までは確実に上限なので、その値を使う。100% 未満の古い値は下限にしかならず、
+# 今の値に見えるので使わない。
+# collect_usage は statusline_rows を1回だけ求め、SL_ROWS に入れてから各コマンドの usage_row を呼ぶ
 setup_token_row() {
-    setup_token_info_v "$1"
-    if [[ "$(setup_token_due "$2")" == 2 ]]; then
-        echo "$1 notoken - - 0 0 0 st-expired - 0"
+    local name="$1" now="$2" line five r5 seven r7 at cf cs c5 c7 cat fable=- rf=0 tmp
+    setup_token_info_v "$name"
+    if [[ "$(setup_token_due "$now")" == 2 ]]; then
+        echo "$name notoken - - 0 0 0 st-expired - 0"
         return 0
     fi
-    echo "$1 error - - 0 0 0 setup-token - 0"
+    if [[ -z "${SL_ROWS+x}" ]]; then
+        tmp=$(mktemp -d)
+        SL_ROWS=$(SL_TMP="$tmp" statusline_rows "$now")
+        rm -rf "$tmp"
+    fi
+    line=$(awk -v n="$name" '$1 == n' <<<"$SL_ROWS")
+    if [[ -z "$line" ]]; then
+        echo "$name error - - 0 0 0 st-nodata - 0"
+        return 0
+    fi
+    read -r _ five r5 seven r7 at <<<"$line"
+    if [[ -f "$USAGE_CACHE/$name" ]] && read -r cf cs c5 c7 cat fable rf <"$USAGE_CACHE/$name" 2>/dev/null \
+        && [[ "$fable" =~ ^[0-9]+([.][0-9]+)?$ && "$rf" =~ ^[0-9]+$ ]] && (( rf > now )) \
+        && awk -v f="$fable" 'BEGIN { exit !(f >= 100) }'; then
+        :
+    else
+        fable=- rf=0
+    fi
+    echo "$name ok $five $seven $r5 $r7 $at statusline $fable $rf"
 }
 
 # リセット時刻（epoch 秒）をこの Mac の時刻で出す。不明なら「?」
@@ -1465,6 +1547,12 @@ collect_usage() {
     fi
     tmp=$(mktemp -d)
     shopt -s nullglob
+    for f in "$SETUP_TOKEN_DIR"/*; do
+        if [[ -e "$BIN/${f##*/}" ]]; then
+            SL_ROWS=$(SL_TMP="$tmp" statusline_rows "$(date +%s)")
+            break
+        fi
+    done
     for f in "$BIN"/*; do
         name=$(basename "$f")
         [[ "$name" == cam ]] && continue
@@ -1588,7 +1676,7 @@ reason_of() {
             echo "ログインの期限切れで、更新できない。$2 を起動して /login する"
             return 0 ;;
         st-expired) echo "setup-token の期限切れ。claude setup-token で作り直し、cam token $2 で入れ直す"; return 0 ;;
-        setup-token) echo "setup-token のコマンドは API から使用率を取れない"; return 0 ;;
+        st-nodata) echo "statusline の控えに値が無い。一度 $2 を起動して1回やり取りすると出る"; return 0 ;;
     esac
     case "$1" in
         limited) echo "API に断られた（429）。しばらくすると取れる" ;;
@@ -1623,6 +1711,10 @@ print_usage_rows() {
             note="  ※ $(( fnow - at ))秒前に取った値"
             fresh=1
         fi
+        if [[ "$st" == ok && "$why" == statusline ]]; then
+            note="  ※ $(date -r "$at" '+%-m/%-d %H:%M') に statusline で見た値に1を足したもの"
+            [[ "$fable" == - ]] && note+="。Fable の週枠は分からない"
+        fi
         if [[ "$st" == cached ]]; then
             if [[ "$why" == expired || "$why" == login_ended ]]; then
                 note="  ※ $(date -r "$at" '+%H:%M') 時点の値（$(reason_of "$st" "$name" "$why")）"
@@ -1648,7 +1740,7 @@ print_usage_rows() {
 # 使用率が取れず控えも無いコマンドは five_hour などが null になる。
 # seven_day_fable は Fable の週枠の使用率（issue #41）。分からないとき（Fable の週枠の無いプラン、前の版の控え）は null。
 # from_cache は、値を API から取らず控えから返したか（issue #51）。cached の行と、USAGE_FRESH_SECONDS 以内の控えを
-# 状態 ok で返した行（as_of は控えを取った時刻）で true。
+# 状態 ok で返した行（as_of は控えを取った時刻）と、setup-token のコマンドの statusline の値（as_of は観測した時刻。issue #95）で true。
 # reason は ok と cached では null。ただしトークンかログインの期限切れの控え（cached）には期限切れの理由を入れる。
 # best は cam auto が選ぶコマンドで、選べないときは null。
 # choice は choose_of の結果（normal・fallback・none・unknown）。
@@ -1699,7 +1791,7 @@ usage_json() {
              reason: (if $st == "ok" or ($st == "cached" and $why != "expired" and $why != "login_ended") then null else $reason end),
              auth: $auth, token_expires_at: ($texp | at),
              as_of: ($at | at),
-             from_cache: ($st == "cached" or ($st == "ok" and $why == "fresh")),
+             from_cache: ($st == "cached" or ($st == "ok" and ($why == "fresh" or $why == "statusline"))),
              five_hour: ($five | num), seven_day: ($seven | num),
              five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at),
@@ -2151,6 +2243,10 @@ cmd_auto() {
     if is_setup_token "$best"; then
         setup_token_info_v "$best"
         echo "cam: $best は setup-token で起動します（$(setup_token_until_text)）" >&2
+        if awk -F'\t' -v n="$best" '$1 == n && $4 == "1" { f = 1 } END { exit !f }' <<<"$models" \
+            && awk -v n="$best" '$1 == n && $9 == "-" { f = 1 } END { exit !f }' <<<"$rows"; then
+            echo "cam: $best の Fable の週枠は分からない（setup-token では見えない）。Fable の上限で止まったら、cam auto --model opus か別のコマンドで起動し直す" >&2
+        fi
     fi
     session_args "$@"
     [[ ${#SESSION_ARGS[@]} -eq 0 ]] || echo "cam: セッションの名前: ${SESSION_ARGS[3]}" >&2

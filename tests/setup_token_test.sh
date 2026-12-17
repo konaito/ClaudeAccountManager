@@ -12,7 +12,8 @@ fail=0
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)
 real_home="$HOME"
-unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN
+unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN \
+    CAM_STATUSLINE_DIRS CAM_STATUSLINE_DIR CAM_TEST_NOW CAM_TEST_USAGE ANTHROPIC_MODEL
 export HOME="$tmp/home"
 export CAM_TEST_KEYCHAIN="$tmp/logins"
 export CAM_TEST_API="$tmp/api"
@@ -354,5 +355,144 @@ printf '%s\n' '#!/bin/bash' "# cam: ceo は ~/.cam/profiles/ceo で起動する"
 "$CAM" sync ceo >/dev/null 2>&1
 launch ceo CLAUDE_CODE_OAUTH_TOKEN="$INHERITED"
 check "19. 作り直した起動用コマンドは継いだトークンを外す" "$(envof "$(last_call)" CLAUDE_CODE_OAUTH_TOKEN)" "<無い>"
+
+# ---- 使用率は statusline の控えから読む（issue #95、案A） ----
+SLD="$HOME/.claude/state/statusline"
+ts() { date -r "$1" +%Y%m%d%H%M.%S; }
+# sl <プロファイル> <セッション> <5h%> <5hのリセット> <7d%> <7dのリセット> <transcript の mtime> [控えの置き場]
+# transcript を置いて mtime を合わせ、statusline の控え（Claude Code が statusline に渡す形の1行の JSON。末尾の改行なし）を書く
+sl() {
+    local dir="${8:-$SLD}" tr="$P/$1/projects/-w/$2.jsonl"
+    mkdir -p "$dir" "$(dirname "$tr")"
+    echo '{}' >"$tr"; touch -t "$(ts "$7")" "$tr"
+    printf '{"session_id":"%s","transcript_path":"%s","model":{"id":"x"},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' \
+        "$2" "$tr" "$3" "$4" "$5" "$6" >"$dir/$2.json"
+}
+usage_json() { CAM_USAGE_FRESH_SECONDS=0 "$CAM" usage --json >"$tmp/json" 2>"$tmp/err"; }
+acct() { jq -c --arg n "${2:-agent}" ".accounts[] | select(.name == \$n) | $1" "$tmp/json"; }
+st_setup() {  # agent を setup-token にし、ceo と main は /login で API から取れる
+    setup
+    register agent "$TOKEN_A" --no-check
+    login_key ceo $((NOW + 8 * 3600)); login_key main $((NOW + 8 * 3600)); api_ok ceo 20; api_ok main 30
+}
+H5=$((NOW + 3600)); D5=$((NOW + 5 * DAY))
+
+# 20. statusline の控えの値に1を足して読む。観測した時刻は transcript の mtime（控えの mtime ではない）
+st_setup
+sl agent s1 36 "$H5" 57 "$D5" $((NOW - 7200))
+: >"$CAM_TEST_API_LOG"
+usage_json; rc=$?
+check "20. cam usage --json は終了コード 0" "$rc" 0
+check "20. setup-token のコマンドは API を呼ばない" "$(sort "$CAM_TEST_API_LOG" | tr '\n' ' ')" "ceo main "
+check "20. 状態は ok、理由は null、控えの値" "$(acct '[.status, .reason, .from_cache]')" '["ok",null,true]'
+check "20. 5時間枠と7日枠に1を足す" "$(acct '[.five_hour, .seven_day]')" '[37,58]'
+check "20. リセット時刻は statusline の値" "$(acct '[.five_hour_resets_at, .seven_day_resets_at]')" "[$H5,$D5]"
+check "20. 観測した時刻は transcript の mtime" "$(acct .as_of)" "$((NOW - 7200))"
+check "20. Fable の週枠は分からない" "$(acct .seven_day_fable)" null
+CAM_USAGE_FRESH_SECONDS=0 "$CAM" usage >"$tmp/out" 2>&1
+check "20. cam usage は statusline で見た値だと出す" "$(grep '^  agent' "$tmp/out" | grep -c 'statusline で見た値に1を足したもの')" 1
+check "20. cam usage は Fable の週枠が分からないと出す" "$(grep '^  agent' "$tmp/out" | grep -c 'Fable の週枠は分からない')" 1
+
+# 21. 観測が 99% なら 100% として読み、上限のアカウントを使えると判定しない
+st_setup
+sl agent s1 99 "$H5" 10 "$D5" $((NOW - 60))
+printf '\n429' >"$CAM_TEST_API/ceo"; printf '\n429' >"$CAM_TEST_API/main"
+usage_json
+check "21. 99% は 100% として読む" "$(acct .five_hour)" 100
+check "21. 上限のアカウントしか値が分からないので、選べないと判定する" "$(jq -r .choice "$tmp/json")" unknown
+(cd "$tmp/work" && "$CAM" auto) >"$tmp/out" 2>&1
+check "21. cam auto は上限の agent を選ばず、値の分からないコマンド（同じ順位なので --default の main）で起動する" "$(grep -c '判定できないので main で起動します' "$tmp/out")" 1
+sl agent s1 100 "$H5" 10 "$D5" $((NOW - 60))
+usage_json
+check "21. 100% は 100% のまま（100 を超えない）" "$(acct .five_hour)" 100
+sl agent s1 0 "$H5" 0 "$D5" $((NOW - 60))
+usage_json
+check "21. リセット前の窓の 0% は 1% として読む" "$(acct '[.five_hour, .seven_day]')" '[1,1]'
+
+# 22. 同じ窓の観測が複数あれば大きいほう。リセットを過ぎた値は捨てる。観測した時刻は新しい transcript
+st_setup
+sl agent s1 40 "$H5" 50 "$D5" $((NOW - 600))
+sl agent s2 45 "$H5" 49 "$D5" $((NOW - 1200))
+sl agent s3 90 $((NOW - 60)) 95 $((NOW - 30)) $((NOW - 6 * 3600))
+usage_json
+check "22. 同じ窓では大きいほう、リセット済みの 90% と 95% は捨てる" "$(acct '[.five_hour, .seven_day]')" '[46,51]'
+check "22. 観測した時刻は新しいほうの transcript" "$(acct .as_of)" "$((NOW - 600))"
+# リセット前の窓が2つある（#95 より前に継いだトークンで、別のアカウントの値が混じった）ときは、大きいほう
+sl agent s4 70 $((NOW + 4 * 3600)) 20 $((NOW + 6 * DAY)) $((NOW - 900))
+usage_json
+check "22. リセット前の窓が2つあれば大きいほうの値とそのリセット時刻" "$(acct '[.five_hour, .five_hour_resets_at, .seven_day, .seven_day_resets_at]')" "[71,$((NOW + 4 * 3600)),51,$D5]"
+
+# 23. リセットを過ぎた値しか無い枠は 0% でリセット時刻は分からない。観測が5時間より前でも値の分かるコマンドとして選ぶ
+st_setup
+sl agent s1 90 $((NOW - 3 * 3600)) 30 "$D5" $((NOW - 3 * DAY))
+api_ok ceo 95; api_ok main 95
+usage_json
+check "23. リセット済みの5時間枠は 0% でリセット時刻は null" "$(acct '[.five_hour, .five_hour_resets_at]')" '[0,null]'
+check "23. 7日枠はリセット前なので1を足して使う" "$(acct .seven_day)" 31
+check "23. 3日前の観測でも状態は ok" "$(acct .status)" '"ok"'
+check "23. 観測が古くても cam auto は値の分かるコマンドとして選ぶ" "$(jq -c '[.choice, .best]' "$tmp/json")" '["normal","agent"]'
+check "23. 更新の対象にしない" "$(jq -c '.refresh_targets' "$tmp/json")" '[]'
+
+# 24. 使わない控え: rate_limits が null、5時間枠の欠けたもの、transcript が無いもの、~/.claude のもの、別のプロファイルのもの、
+#     7日より前に書かれたもの。どれも agent の値にならず、控えが無いと出す
+st_setup
+mkdir -p "$SLD" "$P/agent/projects/-w" "$HOME/.claude/projects/-w"
+echo '{}' >"$P/agent/projects/-w/n1.jsonl"
+printf '{"session_id":"n1","transcript_path":"%s","rate_limits":null}' "$P/agent/projects/-w/n1.jsonl" >"$SLD/n1.json"
+printf '{"session_id":"n2","transcript_path":"%s","rate_limits":{"seven_day":{"used_percentage":5,"resets_at":%s}}}' "$P/agent/projects/-w/n1.jsonl" "$D5" >"$SLD/n2.json"
+printf '{"session_id":"n3","transcript_path":"%s","rate_limits":{"five_hour":{"used_percentage":5,"resets_at":%s},"seven_day":{"used_percentage":5,"resets_at":%s}}}' "$P/agent/projects/-w/gone.jsonl" "$H5" "$D5" >"$SLD/n3.json"
+echo '{}' >"$HOME/.claude/projects/-w/n4.jsonl"
+printf '{"session_id":"n4","transcript_path":"%s","rate_limits":{"five_hour":{"used_percentage":5,"resets_at":%s},"seven_day":{"used_percentage":5,"resets_at":%s}}}' "$HOME/.claude/projects/-w/n4.jsonl" "$H5" "$D5" >"$SLD/n4.json"
+printf 'not json' >"$SLD/n5.json"
+sl ceo c1 80 "$H5" 80 "$D5" $((NOW - 60))
+sl agent old 5 "$H5" 5 "$D5" $((NOW - 60)); touch -t "$(ts $((NOW - 9 * DAY)))" "$SLD/old.json"
+usage_json; rc=$?
+check "24. 使えない控えがあっても終了コード 0" "$rc" 0
+check "24. agent は控えが無いと出す" "$(acct '[.status, .five_hour]')" '["error",null]'
+check "24. 理由は statusline の控えが無いこと" "$(acct .reason | grep -c 'statusline の控えに値が無い')" 1
+check "24. setup-token でない ceo の値は statusline でなく API から" "$(acct .five_hour ceo)" 20
+
+# 25. 控えの置き場。~/.cam/statusline（cam-statusline の写し）も読み、CAM_STATUSLINE_DIRS で替えられる
+st_setup
+sl agent s1 10 "$H5" 10 "$D5" $((NOW - 60)) "$HOME/.cam/statusline"
+usage_json
+check "25. ~/.cam/statusline の写しを読む" "$(acct .five_hour)" 11
+sl agent s2 20 "$H5" 20 "$D5" $((NOW - 60)) "$tmp/sl-other"
+CAM_STATUSLINE_DIRS="$tmp/sl-other" usage_json
+check "25. CAM_STATUSLINE_DIRS の置き場だけを読む" "$(acct .five_hour)" 21
+rm -rf "$tmp/sl-other"
+
+# 26. Fable の週枠。/login のときの API の控えが 100% なら、そのリセットまで上限として使う。100% 未満やリセット後は分からない
+st_setup
+sl agent s1 10 "$H5" 10 "$D5" $((NOW - 60))
+mkdir -p "$HOME/.cam/usage-cache"
+echo "5.0 50.0 $H5 $D5 $((NOW - DAY)) 100.0 $((NOW + 2 * DAY))" >"$HOME/.cam/usage-cache/agent"
+usage_json
+check "26. 控えの Fable 100% はリセットまで使う" "$(acct '[.seven_day_fable == 100, .seven_day_fable_resets_at]')" "[true,$((NOW + 2 * DAY))]"
+check "26. Fable で起動するなら、Fable の上限のアカウントは選ばない" "$(ANTHROPIC_MODEL=fable CAM_USAGE_FRESH_SECONDS=0 "$CAM" usage --json | jq -r .best)" ceo
+echo "5.0 50.0 $H5 $D5 $((NOW - DAY)) 52.2 $((NOW + 2 * DAY))" >"$HOME/.cam/usage-cache/agent"
+usage_json
+check "26. 控えの Fable が 100% 未満なら分からない" "$(acct .seven_day_fable)" null
+echo "5.0 50.0 $H5 $D5 $((NOW - 8 * DAY)) 100.0 $((NOW - 60))" >"$HOME/.cam/usage-cache/agent"
+usage_json
+check "26. リセットを過ぎた控えの Fable は分からない" "$(acct .seven_day_fable)" null
+api_ok ceo 95; api_ok main 95
+(cd "$tmp/work" && ANTHROPIC_MODEL=fable "$CAM" auto) >"$tmp/out" 2>&1
+check "26. Fable で setup-token のコマンドを選んだら、Fable の週枠が分からないと出す" "$(grep -c 'agent の Fable の週枠は分からない' "$tmp/out")" 1
+(cd "$tmp/work" && ANTHROPIC_MODEL=opus "$CAM" auto) >"$tmp/out" 2>&1
+check "26. Fable 以外で起動するなら、その文は出さない" "$(grep -c 'Fable の週枠は分からない' "$tmp/out")" 0
+
+# 27. cam-statusline は標準入力を ~/.cam/statusline/<session_id>.json に写し、引数のコマンドに同じ入力を渡す
+setup
+SLIN='{"session_id":"abc-123","transcript_path":"/x","rate_limits":{"five_hour":{"used_percentage":3,"resets_at":1}}}'
+out=$(printf '%s' "$SLIN" | "$CAM-statusline" sh -c 'cat >"$0"; echo shown' "$tmp/passed"); rc=$?
+check "27. cam-statusline は終了コード 0" "$rc" 0
+check "27. 写しは入力と同じ" "$(cat "$HOME/.cam/statusline/abc-123.json")" "$SLIN"
+check "27. 引数のコマンドの出力をそのまま出す" "$out" shown
+check "27. 引数のコマンドに同じ入力を渡す" "$(cat "$tmp/passed")" "$SLIN"
+out=$(printf '%s' '{"session_id":"../evil"}' | "$CAM-statusline"); rc=$?
+check "27. 引数が無ければ何も出さず終了コード 0" "$rc:$out" "0:"
+check "27. 名前に使えない session_id は写さない" "$(ls -A "$HOME/.cam/statusline" | tr '\n' ' ')" "abc-123.json "
+check "27. statusline の外に書かない" "$([[ -e "$HOME/.cam/evil.json" ]] && echo yes || echo no)" no
 
 exit $fail
