@@ -362,6 +362,8 @@ cam token ceo --remove    # 外す。次の起動から /login の資格情報�
 
 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`apiKeyHelper` は外しません。どれも本人が自分で設定するもので、Claude Code が子に渡すものではないためです。設定してあると、どのコマンドもそちらで動きます。
 
+前の版の cam から更新したときは、起動用コマンドを今の形に作り直すまで、トークンを入れたコマンドも /login の資格情報で動きます。作り直しは `cam sync <名前>` で行います（どれか1つのプロファイルで走らせれば、全部の起動用コマンドを作り直します）。作り直す前に起動すると、その1回は前の形のまま /login の資格情報で起動し、継いだ `CLAUDE_CODE_OAUTH_TOKEN` も外しません。起動用コマンドの中の `cam sync` が作り直すので、次の起動から今の形で動きます。更新したら、起動する前に一度 `cam sync <名前>` を走らせてください。
+
 目印があるのに Keychain からトークンを読めないときは、起動せずに止まります。/login の資格情報に黙って戻すと、期限の切れたログインで動き出すためです。`cam token <名前>` で入れ直すか、`cam token <名前> --remove` で外します。
 
 どちらの資格情報で動くかは、`cam list`、`cam usage`、`cam usage --json` の `auth`（`setup-token` か `login`）、メニューバーに出ます。`cam auto` も、選んだコマンドが setup-token なら1行知らせます。動いているセッションでは `claude auth status` の `authMethod` が `oauth_token` になります。

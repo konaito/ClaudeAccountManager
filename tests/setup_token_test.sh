@@ -355,6 +355,18 @@ printf '%s\n' '#!/bin/bash' "# cam: ceo は ~/.cam/profiles/ceo で起動する"
 "$CAM" sync ceo >/dev/null 2>&1
 launch ceo CLAUDE_CODE_OAUTH_TOKEN="$INHERITED"
 check "19. 作り直した起動用コマンドは継いだトークンを外す" "$(envof "$(last_call)" CLAUDE_CODE_OAUTH_TOKEN)" "<無い>"
+# 前の版の起動用コマンドを cam sync より先に起動すると、その中の cam sync が自分を作り直す。作り直しは mv なので、
+# 走っている bash は前の中身を読み続け、その1回は前の形（/login、継いだ変数をそのまま）で起動する。壊れた行は走らない
+setup
+register agent "$TOKEN_A" --no-check
+printf '%s\n' '#!/bin/bash' "# cam: agent は ~/.cam/profiles/agent で起動する" "\"$B/cam\" sync \"agent\" --trust || true" \
+    "CLAUDE_CONFIG_DIR=\"$P/agent\" exec claude \"\$@\"" >"$B/agent"
+launch agent; rc=$?
+check "19. 前の版のまま起動した1回は終了コード 0" "$rc" 0
+check "19. その1回は setup-token を付けない（前の形のまま動く）" "$(envof "$(last_call)" CLAUDE_CODE_OAUTH_TOKEN)" "<無い>"
+check "19. その1回で起動用コマンドは今の形に作り直される" "$(grep -c 'cam-setup-token' "$B/agent")" 1
+launch agent
+check "19. 次の起動から setup-token で動く" "$(envof "$(last_call)" CLAUDE_CODE_OAUTH_TOKEN)" "$TOKEN_A"
 
 # ---- 使用率は statusline の控えから読む（issue #95、案A） ----
 SLD="$HOME/.claude/state/statusline"
