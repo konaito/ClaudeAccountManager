@@ -57,6 +57,11 @@ cmd_re()|書き込みなし（>/dev/null）
 session_args()|書き込みなし（uuidgen の 2>/dev/null と、claude のサブコマンドの名前で case の語の rm だけ。#86 で足した関数）
 re_hook_installed()|書き込みなし（settings.json を jq で読み、出力は /dev/null）
 login_ended_of()|書き込みなし（Keychain の項目を jq -e で読み、出力は /dev/null。#94 で足した関数）
+cmd_token()|~/.cam/setup-token（mkdir、chmod 700）と ~/.cam/setup-token/<名前>（同じフォルダに mktemp → mv）、Keychain の cam-setup-token/<名前>（security -i の add-generic-password -U）。.claude.json と Claude Code-credentials* には書かない（#95）
+setup_token_forget()|~/.cam/setup-token/<名前> の rm と、Keychain の cam-setup-token/<名前> の delete-generic-password。.claude.json と Claude Code-credentials* には書かない（#95）
+setup_token_owner()|一時フォルダ2つ（mktemp -d。claude -p /usage がその1つを CLAUDE_CONFIG_DIR にして書く。最後に rm -rf で消す）と、claude の出力の >/dev/null。.claude.json と Claude Code-credentials* には書かない（#95）
+statusline_rows()|呼び出し元が作った一時フォルダ（SL_TMP）の中の obs と mtime だけ（#95）
+setup_token_row()|一時フォルダの mktemp -d と、その rm -rf だけ（#95）
 (top)|書き込みなし（文字列の定数）
 EOF
 known=$(sed -n '/^sync_claude_json()|/,/^(top)|/p' "$0" | cut -d'|' -f1 | sort -u)
