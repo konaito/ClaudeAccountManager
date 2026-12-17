@@ -12,7 +12,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
 常駐するものは無い。走らせるたびに、`scripts/fixture.sh` の `scene` が偽の HOME を作り直す。
 
 - 要るもの: `bash`（macOS の 3.2 で動く）、`jq`、`perl`、`shasum`、`git`。`command -v jq` で確かめる
-- 差し替え: `CAM_TEST_KEYCHAIN`（Keychain）、`CAM_TEST_API`（使用率の API）、`CAM_TEST_PS`（動いている claude の一覧）、`CAM_TEST_MANAGED_SETTINGS`、`CAM_TEST_NOW`。PATH の先頭に偽の `claude`、偽の `date`（`date +%s` だけを 1796221920 に固定）、偽の `uuidgen`（`4F1B2C3D-0000-4000-8000-000000000000` を出す）を置く
+- 差し替え: `CAM_TEST_KEYCHAIN`（Keychain）、PATH の先頭の偽の `security`（setup-token の項目。issue #95）、`CAM_TEST_API`（使用率の API）、`CAM_TEST_PS`（動いている claude の一覧）、`CAM_TEST_MANAGED_SETTINGS`、`CAM_TEST_NOW`。PATH の先頭に偽の `claude`、偽の `date`（`date +%s` だけを 1796221920 に固定）、偽の `uuidgen`（`4F1B2C3D-0000-4000-8000-000000000000` を出す）を置く
 - シーン（`scripts/fixture.sh` の `scene`）
   - `mixed`: 小数の使用率、limited（429）、notoken、expired（控えあり・なし）、cached、error、5時間より古い控え、`--default` のコマンド（`main`）
   - `badjson`: 壊れた・空の・無い・値が2つある `.claude.json`、メールが文字列でないもの、組織の既定モデル、配列の `~/.claude.json`
@@ -22,6 +22,7 @@ cam は `~/Documents/cam/cam` の bash スクリプトで、`~/.cam/bin/cam` か
   - `limit`: 全部が上限
   - `fallback`: 保護枠を使う候補しか無く、期限切れのコマンドがある（更新を試す）
   - `fresh`: 60秒以内の控え（issue #51）。aa は30秒前の控えが API と違う値、bb は90秒前の控え、cc は10秒前の控えで Keychain が無い
+  - `setup_token`: setup-token のコマンド（issue #95）。aa は10日前に発行し /login の資格情報は期限切れで、statusline の写しがある。bb は /login で 429、cc は期限の30日前を切っていて写しが無い、dd は見込みの期限を過ぎた
   - `prefix_*`（12個）: 起動用コマンドの前段のシーン。`prefix_first`（共通の値の控えが無い初回）、`prefix_adopt`（プロファイルにだけある MCP）、`prefix_ledger_space`・`prefix_ledger_empty`・`prefix_ledger_odd`（cam の書く形でない台帳、空の台帳、大元から消した名前）、`prefix_conflict`（共通の値が2つのファイルで別々に変わった）、`prefix_fresh`（`.claude.json` の無いプロファイル）、`prefix_badjson`、`prefix_lock`（ロックを別の cam が持つ）、`prefix_trusted`（作業フォルダが信頼済みの git の中）、`prefix_model`（settings.json に model が無い）、`prefix_upgrade`（前の版の起動用コマンド）。中身は `fixture.sh` の `prefix_base` と `scene`
 
 ## Doctor
@@ -36,7 +37,7 @@ git rev-parse --short HEAD; git diff --stat -- cam
 readlink ~/.cam/bin/cam   # 本物の cam。これを書き換えたり、これで試したりしない
 ```
 
-`scripts/fixture.sh` の `guard` は、HOME が一時ディレクトリで、`~/.cam/bin` の起動用コマンドが全部偽物で、`claude` と `date` と `uuidgen` が偽物を指すことを、毎回走らせる前に確かめる。違えば終了コード 2 で止まる。
+`scripts/fixture.sh` の `guard` は、HOME が一時ディレクトリで、`~/.cam/bin` の起動用コマンドが全部偽物で、`claude` と `date` と `uuidgen` と `security` が偽物を指すことを、毎回走らせる前に確かめる。違えば終了コード 2 で止まる。
 
 ## Drive
 
@@ -62,6 +63,8 @@ cam auto が新しいセッションに `--session-id` と `--name` を足すよ
 
 #94 で CamBar の更新の対象を広げたので、#94 より前の版と比べると、`mixed` の `usage`・`usage --json` を含む6組が違う。期限切れで5時間以内の控えがある cc が `refresh_targets` に入り、期限切れの理由の文が「CamBar が画面のついている間に更新する。すぐなら cam refresh cc」になる。`usage --json --refresh` の組は、cc の claude の呼び出しと `refresh-at/cc`、`refresh-log/cc` が増える。`auto` の組は同じになる（2026-12-17 に `compare_old_new.sh origin/main <証拠> mixed` で確かめた）。
 
+#95 で起動用コマンドの形を変えた（継いだ `CLAUDE_CODE_OAUTH_TOKEN` などを外す行と、setup-token のトークンを Keychain から読む行を足した）。#95 より前の版と比べると、`prefix_upgrade` の `cam sync` を走らせる4組は、走った後の偽の HOME（`.home`）の起動用コマンドの sha1 が違う。ほかの prefix_* のシーンの起動用コマンドは cam の形でない偽物なので、差は出ない。`--json` を含む組は、各コマンドに `auth` と `token_expires_at` が増えるだけで、`jq -c 'del(.accounts[]?.auth, .accounts[]?.token_expires_at)'` で読むと同じになる（2026-12-17 に mixed、prefix_upgrade、prefix_first の23組で確かめた）。`setup_token` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
+
 #92 で`~/.claude`に先に作るフォルダに`themes`と`output-styles`を足したので、#92 より前の版と比べると、`cam sync`を走らせる組は、走った後の偽の HOME のファイルの一覧（`.home`）に、プロファイルのこの2つのリンクが増える。
 
 コマンドの行に「 ; 」があると、同じ偽の HOME で順に走らせ、出力をつなげて比べる（終了コードは1行に1つ）。「 + 」でつないだものは1回の起動の前段として続けて走らせ、終了コードを1つにまとめる。「環境変数|前の版の引数|作業ツリーの引数」の行は、版ごとに別の引数で走らせる（#84 で起動用コマンドの前段の呼び方が変わったため）。
@@ -83,8 +86,8 @@ cam auto が新しいセッションに `--session-id` と `--name` を足すよ
 ## Helpers
 
 - `scripts/fixture.sh`: 読み込んで使う。`fx_init`、`scene <名前>`、`guard`、偽物を作る関数
-- `scripts/drive.sh`: 1回走らせて証拠を残す
+- `scripts/drive.sh`: 1回走らせて証拠を残す。偽の security の呼ばれ方を `security_calls.txt` に残す
 - `scripts/compare_old_new.sh`: 前の版との突き合わせ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
 - 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
-- 回帰テストは `tests/*.sh`（18本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`
+- 回帰テストは `tests/*.sh`（19本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

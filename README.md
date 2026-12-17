@@ -167,6 +167,7 @@ cam refresh            # 期限切れのトークンを Claude Code 本体に更
 cam sync ceo           # 共有リンクと MCP を同期する（起動時にも自動で行う）
 cam sync ceo --trust   # 同期と cam trust を1回の読み込みで行う（起動用コマンドが使う）
 cam trust              # 今のフォルダを全アカウントで信頼済みにする（起動時にも自動で行う）
+cam token ceo          # claude setup-token のトークンを標準入力から入れ、ceo をそのトークンで起動する（「setup-token で起動する」）
 cam remove ceo         # コマンドとプロファイルを消す
 ```
 
@@ -330,6 +331,96 @@ cam: shared のトークンが期限切れなので更新します（cam refresh
 
 `cam usage --json` の JSON にも、対象のコマンドの名前が `refresh_targets` に入ります。`cam usage` と `cam usage --json` は読むだけで、更新はしません。`--refresh` は `--json` と一緒のときだけ使えます。
 
+## setup-token で起動する
+
+Claude Code 2.1.351 から、/login の資格情報に更新の期限（`refreshTokenExpiresAt`）ができました。期限を過ぎると更新できず、`claude auth login` でログインし直すことになります。`claude setup-token` で作るトークンは1年使えるので、これを入れたコマンドはログインし直さずに動きます（#95）。
+
+### 入れ方と外し方
+
+```bash
+claude setup-token        # ブラウザで ceo のアカウントを選ぶ。出たトークン（sk-ant-oat01-…）を写す
+cam token ceo             # 貼り付けて Enter。画面には出ない
+pbpaste | cam token ceo   # クリップボードから入れる
+cam token ceo --issued 2026-12-17   # 前に作ったトークンは、作った日を付ける（期限の見込みに使う）
+cam token ceo --remove    # 外す。次の起動から /login の資格情報で動く
+```
+
+- 入れられるのは、プロファイルのコマンドだけです。`--default` のコマンドには入れられません
+- トークンは標準入力から読みます。引数には書けません（引数は `ps` で見えるため）
+- トークンは Keychain の cam 専用の項目（サービス `cam-setup-token`、アカウントはコマンドの名前）に置きます。Claude Code の資格情報の項目（`Claude Code-credentials*`）には書きません。Keychain へは `security -i` に標準入力でコマンドを渡して書くので、トークンは `security` の引数にも載りません
+- 目印として `~/.cam/setup-token/<名前>` に「発行日 登録日 アカウントの UUID」の1行を置きます。トークンそのものは入れません
+- 入れる前に、トークンの持ち主を確かめます。空の一時フォルダでトークンを付けて `claude -p /usage` を1回走らせ、Claude Code が控える組織の制限のファイル（`policy-limits.json.signature.json`）の `sub` を、プロファイルの `.claude.json` の `oauthAccount.accountUuid` と比べます。違うアカウントのトークンなら入れません。`/usage` は `-p` では推論をしません（2026-12-17 に5アカウントで、`num_turns` 0、費用 0）。この照合は公開の仕様ではないので、確かめられなかったときは入れずに止まります。ネットにつながらないときなどは `--no-check` を付けると、確かめずに入れます
+- 動いているセッションは、入れる前の資格情報のまま動きます
+
+### 起動
+
+起動用コマンドは、claude を起動する前に `CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`、`CLAUDE_CODE_OAUTH_REFRESH_TOKEN` を外します。トークンを入れたコマンドだけ、Keychain から読んだトークンを `CLAUDE_CODE_OAUTH_TOKEN` で claude に渡します。
+
+外すのは、継いだトークンで別のアカウントが動くのを防ぐためです。Claude Code は、`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` が無ければ Bash、hook、MCP の子の環境を消しません。`CLAUDE_CODE_OAUTH_TOKEN` は /login の資格情報より先に使われます（公式の文書の Authentication precedence）。そのため、setup-token のセッションの中で `cto` や `cam auto` を起動すると、外さなければ setup-token のアカウントで動きます。
+
+`--default` のコマンドは、継いだ `CLAUDE_CONFIG_DIR` も外します。前の版は外していなかったので、プロファイルのセッションの中で `--default` のコマンドを起動すると、そのプロファイルで動いていました。
+
+`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`apiKeyHelper` は外しません。どれも本人が自分で設定するもので、Claude Code が子に渡すものではないためです。設定してあると、どのコマンドもそちらで動きます。
+
+前の版の cam から更新したときは、起動用コマンドを今の形に作り直すまで、トークンを入れたコマンドも /login の資格情報で動きます。作り直しは `cam sync <名前>` で行います（どれか1つのプロファイルで走らせれば、全部の起動用コマンドを作り直します）。作り直す前に起動すると、その1回は前の形のまま /login の資格情報で起動し、継いだ `CLAUDE_CODE_OAUTH_TOKEN` も外しません。起動用コマンドの中の `cam sync` が作り直すので、次の起動から今の形で動きます。更新したら、起動する前に一度 `cam sync <名前>` を走らせてください。
+
+目印があるのに Keychain からトークンを読めないときは、起動せずに止まります。/login の資格情報に黙って戻すと、期限の切れたログインで動き出すためです。`cam token <名前>` で入れ直すか、`cam token <名前> --remove` で外します。
+
+どちらの資格情報で動くかは、`cam list`、`cam usage`、`cam usage --json` の `auth`（`setup-token` か `login`）、メニューバーに出ます。`cam auto` も、選んだコマンドが setup-token なら1行知らせます。動いているセッションでは `claude auth status` の `authMethod` が `oauth_token` になります。
+
+### 期限
+
+公式の文書では、トークンは1年使えます。発行の時刻は分からないので、cam は発行日の365日後を期限の見込みとして「ごろ」を付けて出します。Claude Code は期限が近づいても知らせません。
+
+- 期限の30日前から、`cam usage` とメニューバーに「期限が近い」と出します
+- 見込みの期限を過ぎたコマンドは、`cam usage` で状態が `notoken` になり、作り直しを促します。`cam auto` の候補にもなりません
+- 作り直すときは、`claude setup-token` でトークンを作り、`cam token <名前>` で入れ直します
+
+### cam refresh
+
+setup-token のコマンドは、`cam refresh`、`cam auto` での更新、メニューバーからの更新のどれでも飛ばします。setup-token には更新の手順がありません。`cam refresh` は「飛ばした: setup-token で起動するコマンド」と出します。
+
+### 使用率
+
+setup-token のトークンでは、cam が使う `/api/oauth/usage` が 403（`oauth_scope_insufficient`、`user:profile` の scope が要る）を返します。setup-token のトークンは `user:inference` の scope しか持たないためです。cam は setup-token のコマンドではこの API を呼ばず、Claude Code が statusline に渡す JSON の `rate_limits`（5時間枠と7日枠）を読みます。Claude Code は推論の応答で知った使用率をここに入れます。setup-token のセッションでも入ることを、2026-12-17 に1回のやり取りで確かめました。
+
+statusline の JSON を読めるようにするには、`settings.json` の `statusLine` に `cam-statusline` を置きます。`cam-statusline` は受け取った JSON を `~/.cam/statusline/<セッションID>.json` に写し、引数があればそのコマンドに同じ JSON を渡して、その出力を statusline に出します。今の statusline の表示はそのまま残ります。cam 本体は呼びません。
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/Documents/cam/cam-statusline ~/.claude/statusline-command.sh"
+  }
+}
+```
+
+今の statusline が無ければ、引数を付けずに置きます（statusline には何も出ません）。自分の statusline の台本で、同じ JSON を1行のまま `<セッションID>.json` に保存しているなら、その置き場を `CAM_STATUSLINE_DIRS`（`:` 区切り）で渡します。既定では `~/.cam/statusline` と `~/.claude/state/statusline` を読みます。
+
+cam は次の決まりで読みます。
+
+- どのコマンドの値かは、JSON の `transcript_path`（`~/.cam/profiles/<名前>/projects/…`）で見分けます。`transcript_path` の会話の記録が無い写しと、5時間枠か7日枠の欠けた写しは使いません
+- 値を見た時刻は、会話の記録の更新時刻にします。写しのファイルは、使っていないセッションでも statusline の更新のたびに書き直されるので、その更新時刻は使いません
+- statusline の値は整数で、同じ時刻の API の値より1小さいことが多いです（2026-12-17 の5アカウントで、36 と 37.0 など）。使えないアカウントを使えると判定しないよう、1を足して読みます。100 は超えません。リセット前の窓の 0 は 1 になります
+- 枠ごとに、リセット時刻が今より先の値のうち、いちばん大きい値とそのリセット時刻を使います。窓の中の使用率は減らないので、いちばん新しい値と同じになります。リセット時刻を過ぎた値しか無い枠は、0% でリセット時刻は分からないとします
+- API の控えと違い、見てから5時間を過ぎても、値の分かるコマンドとして `cam auto` の選び方に入れます。statusline の値は、待っても取り直せないためです。取り直せるのは、そのコマンドを使ったときだけです
+- 見た後にこの Mac の外（別の機械、claude.ai、statusline を出さない `claude -p`）で使った分は入りません。`cam usage` とメニューバーは、値の横に見た時刻を出します
+- 写しが無いコマンドは「不明」になります。一度起動して1回やり取りすると出ます
+- 7日より前に書かれた写しは読みません。7日枠のリセットを過ぎた値しか入っていないためです。`cam-statusline` は、新しいセッションの最初の1回で7日より前の写しを消します
+
+Fable の週枠は statusline に無いので分かりません。`/login` のときに API から取った控えの Fable の週枠が 100% なら、そのリセット時刻までは上限として扱います。それ以外は分からないとし、`cam auto` は Fable の週枠では候補から外しません。そのため、Fable で起動すると、Fable の週枠が上限のアカウントを選ぶことがあります（2026-12-02 に、`cam auto` が Fable の週枠 100% のアカウントを選んで止まったことがあります）。`cam auto` は、Fable で起動するとき（モデルが決まらないときを含む）に、選んだ setup-token のコマンドの Fable の週枠が分からなければ、その旨を1行出します。Fable の上限で止まったら、`cam auto --model opus` で別のモデルにするか、別のコマンドで起動し直します。
+
+### 使えなくなるもの
+
+setup-token で動くセッションでは、次のものが使えません。
+
+- Remote Control（公式の文書）
+- claude.ai のコネクタ（公式の文書。Claude Code のログに `Missing user:mcp_servers scope` と出ます）
+- Claude in Chrome（Claude Code のログに、`user:profile` などの scope が要ると出ます）
+- `--bare` の起動（`CLAUDE_CODE_OAUTH_TOKEN` を読みません）
+
+手元で設定した MCP サーバーは使えます。
+
 ## cam re
 
 `cam re` は、打った端末で最後に閉じたセッションを、`cam auto` が選んだコマンドで再開します。Claude Code が終了時に出す `claude --resume <ID>` の ID を打ち直す必要はありません。
@@ -433,7 +524,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 
 - API キーを使わない Claude Console のサインインは、保存先が `CLAUDE_CONFIG_DIR` の外にあるので、アカウントごとに分けられません（公式ドキュメントの記述）
 - リモートの MCP サーバーの OAuth のログインは、プロファイルごとに要ります（「MCP のログインを分けたままにする理由」）
-- `cam remove` は Keychain の項目を消しません
+- `cam remove` は Claude Code の Keychain の項目を消しません。setup-token の項目（`cam-setup-token`）は消します
 - MCP と信頼済みフォルダの同期の回帰テストは `tests/mcp_sync_test.sh` です。HOME を一時ディレクトリに替えて動かします
 - 起動時に信頼済みにする試験は `tests/trust_on_launch_test.sh` です。HOME を一時ディレクトリに替え、偽の claude を PATH の先頭に置いて動かします
 - `cam refresh` の試験は `tests/refresh_test.sh` です。HOME を一時ディレクトリに替え、Keychain の代わりのファイルの expiresAt を延ばす偽の claude を PATH の先頭に置いて動かします
@@ -444,6 +535,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます
+- setup-token のコマンドの試験は `tests/setup_token_test.sh` です。HOME を一時ディレクトリに替え、Keychain の代わりのファイルを読み書きする偽の `security` と、環境変数を書き残す偽の `claude` を PATH の先頭に置いて、登録、持ち主の確かめ、起動の環境、継いだ変数の除去、statusline の写しからの使用率の読み方（1を足すこと、見た時刻、リセット後の値の捨て方、使わない写し）、`cam usage`、`cam auto`、`cam refresh`、`cam-statusline` を確かめます
 - `themes` と `output-styles` が、`~/.claude` に無くても全プロファイルで共有される試験は `tests/share_dirs_test.sh` です。HOME を一時ディレクトリに替えて動かします
 - 過去に直した不具合は、`tests/property/` で property test にしてあります（issue #48）。一覧は `tests/property/bugs.toml` で、1行が壊れていた性質1つです。cam の試験は hypothesis で入力を作り、一時 HOME と PATH の先頭の偽の `security`・`curl`・`claude`・`launchctl` で動かします。走らせ方は `uv run --project tests/property pytest tests/property` です。CamBar の試験は `tests/property/cambar/run.sh --tree .` です。`HYPOTHESIS_PROFILE=thorough` を付けると、1つの試験で200通りの入力を試します
 - 直す前の版で落ちることは、`uv run --project tests/property python tests/property/before_after.py [ID ...]` で確かめます。直したコミットの親を `git archive` で一時ディレクトリに取り出し、同じ試験を走らせます。checkout はしません。ログは本体の checkout の `artifacts/issue-48/` に残ります

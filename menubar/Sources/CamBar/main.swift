@@ -17,7 +17,24 @@ struct Account: Decodable, Identifiable {
     let seven_day: Double?
     let five_hour_resets_at: Double?
     let seven_day_resets_at: Double?
+    // setup-token か login。古い cam には無い
+    let auth: String?
+    let token_expires_at: Double?
     var id: String { name }
+}
+
+// cam の SETUP_TOKEN_WARN_DAYS と同じ値。JSON には入らないので、cam の値を変えたらここも変える
+let setupTokenWarnSeconds: Double = 30 * 86400
+
+func setupTokenText(_ a: Account, now: Date) -> (String, Color)? {
+    guard a.auth == "setup-token" else { return nil }
+    guard let exp = a.token_expires_at else { return ("setup-token", .secondary) }
+    let f = DateFormatter()
+    f.dateFormat = "yyyy/M/d"
+    let left = exp - now.timeIntervalSince1970
+    if left <= 0 { return ("setup-token の期限切れ（\(f.string(from: Date(timeIntervalSince1970: exp))) ごろ）", .red) }
+    if left <= setupTokenWarnSeconds { return ("setup-token の期限が近い（\(f.string(from: Date(timeIntervalSince1970: exp))) ごろ）", .orange) }
+    return ("setup-token・\(f.string(from: Date(timeIntervalSince1970: exp))) ごろまで", .secondary)
 }
 
 struct Usage: Decodable {
@@ -130,8 +147,14 @@ struct UsageView: View {
                 // cam auto が選ぶコマンドには * を付ける
                 Text(best ? "*\(a.name)" : a.name).font(.system(size: 13))
                 Text(a.email).font(.system(size: 10)).foregroundStyle(.secondary)
+                if let (text, tint) = setupTokenText(a, now: now) {
+                    Text(text).font(.system(size: 10)).foregroundStyle(tint)
+                }
                 if a.status == "cached", let asOf = a.as_of {
                     Text(asOfText(asOf, now: now) + " 時点の値").font(.system(size: 10)).foregroundStyle(.orange)
+                } else if a.status == "ok", a.auth == "setup-token", let asOf = a.as_of {
+                    // statusline で見た値に1を足したもの（issue #95）。観測の後に使った分は入らないので、見た時刻を出す
+                    Text(asOfText(asOf, now: now) + " に statusline で見た値").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
             if a.five_hour == nil {

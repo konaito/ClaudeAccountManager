@@ -23,6 +23,17 @@ SHARE_LEDGER="$CAM_HOME/shared-config.json"
 # cam が settings.json の model に書いた既定のモデル（issue #45）。本人が選んだモデルと見分けるために控える
 MODEL_PIN="$CAM_HOME/model-pin"
 BIN="$CAM_HOME/bin"
+# issue #95。Claude Code の資格情報の項目（Claude Code-credentials*）は本体が書き換えるので、トークンは cam 専用の項目に置く
+SETUP_TOKEN_DIR="$CAM_HOME/setup-token"
+SETUP_TOKEN_SERVICE="cam-setup-token"
+SETUP_TOKEN_RE='^sk-ant-oat01-[A-Za-z0-9_-]{20,}$'
+# 公式の文書の「one-year OAuth token」。発行の時刻までは分からないので、期限は発行日からの見込みとして「ごろ」と出す
+SETUP_TOKEN_DAYS=365
+SETUP_TOKEN_WARN_DAYS=30
+# 起動用コマンドが、claude を起動する前に外す変数。Claude Code は CLAUDE_CODE_SUBPROCESS_ENV_SCRUB が無ければ Bash・hook・MCP の
+# 子の環境を消さないので、setup-token のセッションの中で別のコマンドを起動すると、継いだトークンが /login の資格情報より
+# 先に使われ、別のアカウントで動く（公式の文書の Authentication precedence で CLAUDE_CODE_OAUTH_TOKEN は5番目、/login は7番目）
+LAUNCHER_UNSET='unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN'
 
 # .claude.json の /config の項目のうち、全プロファイルと ~/.claude.json で共通にするもの（許可リスト。issue #45）。
 # Claude Code 2.1.334 のバイナリにある、グローバル設定のキーの一覧（sci）
@@ -933,11 +944,20 @@ launcher_text_v() {
         printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.claude（既定のログイン）で起動する" \
             "\"$BIN/cam\" trust || true" \
+            "$LAUNCHER_UNSET CLAUDE_CONFIG_DIR" \
             'exec claude "$@"'
     else
+        # トークンは cam のサブコマンドで受け取らない。古い cam は知らない引数に help を出して 0 で終わり、help がトークンとして渡る
         printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.cam/profiles/$name で起動する" \
             "\"$BIN/cam\" sync \"$name\" --trust || true" \
+            "$LAUNCHER_UNSET" \
+            "if [[ -f \"$SETUP_TOKEN_DIR/$name\" ]]; then" \
+            "    t=\$(security find-generic-password -s $SETUP_TOKEN_SERVICE -a \"$name\" -w 2>/dev/null) || t=\"\"" \
+            "    re='$SETUP_TOKEN_RE'" \
+            "    [[ \"\$t\" =~ \$re ]] || { echo \"cam: $name の setup-token を Keychain から読めません。cam token $name で入れ直すか、cam token $name --remove で /login に戻してください\" >&2; exit 1; }" \
+            "    export CLAUDE_CODE_OAUTH_TOKEN=\"\$t\"" \
+            "fi" \
             "CLAUDE_CONFIG_DIR=\"$PROFILES/$name\" exec claude \"\$@\""
     fi
 }
@@ -986,8 +1006,12 @@ login_and_launch() {
         return 0
     fi
     echo "${name} のアカウントでログインします（ブラウザが開きます）"
-    if ! CLAUDE_CONFIG_DIR="$PROFILES/$name" claude auth login; then
+    if ! (unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN
+          CLAUDE_CONFIG_DIR="$PROFILES/$name" exec claude auth login); then
         die "ログインできませんでした。'cam add $name' でやり直すか、'$name' を起動して /login してください"
+    fi
+    if is_setup_token "$name"; then
+        echo "cam: $name には setup-token が入っているので、起動は setup-token で動きます。/login で動かすなら cam token $name --remove" >&2
     fi
     exec "$BIN/$name"
 }
@@ -1050,7 +1074,10 @@ cmd_list() {
     for f in "$BIN"/*; do
         name=$(basename "$f")
         [[ "$name" == cam ]] && continue
-        if [[ -d "$PROFILES/$name" ]]; then
+        if [[ -d "$PROFILES/$name" ]] && is_setup_token "$name"; then
+            setup_token_info_v "$name"
+            printf '%-10s %s（setup-token、%s）\n' "$name" "$(account_of "$PROFILES/$name/.claude.json")" "$(setup_token_until_text)"
+        elif [[ -d "$PROFILES/$name" ]]; then
             printf '%-10s %s\n' "$name" "$(account_of "$PROFILES/$name/.claude.json")"
         else
             printf '%-10s %s（~/.claude）\n' "$name" "$(account_of "$MASTER_JSON")"
@@ -1066,13 +1093,176 @@ cmd_remove() {
     [[ "$name" == cam ]] && die "cam は消せません（cam 本体です）"
     [[ -e "$BIN/$name" ]] || die "$name はありません"
     rm -f "$BIN/$name"
+    local st=""
+    if is_setup_token "$name"; then
+        setup_token_forget "$name"
+        st="。setup-token の Keychain の項目は消しました"
+    fi
     if [[ -d "$PROFILES/$name" ]]; then
         # リンク先（~/.claude）は消さない。プロファイル内の実体だけ消える
         rm -rf "${PROFILES:?}/$name"
-        echo "削除: ${name}（Keychain に残るこのプロファイルのログイン情報は消していません）"
+        echo "削除: ${name}（Keychain に残るこのプロファイルのログイン情報は消していません${st}）"
     else
         echo "削除: $name"
     fi
+}
+
+# ---- setup-token（issue #95） ----
+TOKEN_USAGE="使い方: cam token <名前> [--issued YYYY-MM-DD] [--no-check]（トークンは標準入力から）、cam token <名前> --remove"
+
+is_setup_token() { [[ -f "$SETUP_TOKEN_DIR/$1" ]]; }
+
+# 目印から ST_ISSUED（発行日）、ST_EXPIRES（発行日から SETUP_TOKEN_DAYS 日後）、ST_OWNER（アカウントの UUID か -）を読む
+setup_token_info_v() {
+    local registered=""
+    ST_ISSUED="" ST_EXPIRES="" ST_OWNER=""
+    if [[ -f "$SETUP_TOKEN_DIR/$1" ]]; then
+        read -r ST_ISSUED registered ST_OWNER <"$SETUP_TOKEN_DIR/$1" 2>/dev/null || true
+    fi
+    if [[ "$ST_ISSUED" =~ ^[0-9]{1,12}$ ]]; then
+        ST_EXPIRES=$((ST_ISSUED + SETUP_TOKEN_DAYS * 86400))
+    else
+        ST_ISSUED=""
+    fi
+    return 0
+}
+
+# setup_token_info_v の後に呼ぶ。期限の一言
+setup_token_until_text() {
+    if [[ -z "$ST_EXPIRES" ]]; then
+        echo "期限は分からない"
+    else
+        echo "$(date -r "$ST_EXPIRES" '+%Y/%-m/%-d') ごろまで"
+    fi
+}
+
+# setup_token_info_v の後に呼ぶ。0: 期限が SETUP_TOKEN_WARN_DAYS 日より先か分からない、1: 近い、2: 過ぎた
+setup_token_due() {
+    [[ -n "$ST_EXPIRES" ]] || { echo 0; return 0; }
+    if (( ST_EXPIRES <= $1 )); then echo 2
+    elif (( ST_EXPIRES - $1 <= SETUP_TOKEN_WARN_DAYS * 86400 )); then echo 1
+    else echo 0; fi
+}
+
+setup_token_forget() {
+    rm -f "$SETUP_TOKEN_DIR/$1"
+    security delete-generic-password -s "$SETUP_TOKEN_SERVICE" -a "$1" >/dev/null 2>&1 || true
+}
+
+# トークンの持ち主のアカウントの UUID を出す。分からなければ何も出さない。
+# claude -p /usage は推論をしない（#23 の実測で num_turns 0、費用 0）が、起動のときに本体がトークンの組織の制限を取ってきて
+# 設定ディレクトリの policy-limits.json.signature.json に控える。その JWS の sub が、/login の .claude.json の
+# oauthAccount.accountUuid と同じ値になる（2026-12-17 に5アカウントで確かめた。公開の仕様ではない）。
+# プロファイルを汚さないよう、空の一時の設定ディレクトリと作業フォルダで走らせる
+setup_token_owner() {
+    local tok="$1" work cfg v sub=""
+    local -a cmd=(env)
+    command -v claude >/dev/null 2>&1 || return 0
+    work=$(mktemp -d) || return 0
+    cfg=$(mktemp -d) || { rm -rf "$work"; return 0; }
+    while IFS= read -r v; do
+        [[ -n "$v" && "$v" != CLAUDE_CODE_OAUTH_TOKEN ]] && cmd+=(-u "$v")
+    done < <(compgen -e | grep -E '^(ANTHROPIC_|CLAUDE_CODE_|CLAUDE_PLUGIN_)|^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CONFIG_DIR|CLAUDE_ENV_FILE)$' || true)
+    cmd+=("CLAUDE_CONFIG_DIR=$cfg" claude -p /usage --output-format json --tools "" --strict-mcp-config --setting-sources ""
+          --no-session-persistence)
+    # トークンは env の引数に載せず、export で渡す（引数は ps で誰からも見える）
+    (cd "$work" && export CLAUDE_CODE_OAUTH_TOKEN="$tok" && exec "${cmd[@]}") </dev/null >/dev/null 2>&1 || true
+    if [[ -f "$cfg/policy-limits.json.signature.json" ]]; then
+        sub=$(jq -r '.jws | strings | split(".")[1] // empty | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson
+                     | .sub | strings' "$cfg/policy-limits.json.signature.json" 2>/dev/null) || sub=""
+    fi
+    rm -rf "$work" "$cfg"
+    [[ "$sub" =~ ^[0-9A-Za-z-]{8,64}$ ]] && echo "$sub"
+    return 0
+}
+
+# アカウントの UUID が .claude.json の oauthAccount にあるプロファイルのコマンドの名前
+owner_name() {
+    local f n
+    for f in "$BIN"/*; do
+        n=${f##*/}
+        [[ "$n" != cam && -d "$PROFILES/$n" ]] || continue
+        if [[ "$(jq -r '.oauthAccount.accountUuid | strings' "$PROFILES/$n/.claude.json" 2>/dev/null)" == "$1" ]]; then
+            echo "$n"
+            return 0
+        fi
+    done
+    return 0
+}
+
+# cam token <名前> [--issued YYYY-MM-DD] [--no-check] / cam token <名前> --remove
+cmd_token() {
+    local name="" remove=0 check=1 issued="" now at tok="" owner="-" want other tmp
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --remove) remove=1 ;;
+            --no-check) check=0 ;;
+            --issued) [[ $# -ge 2 ]] || die "$TOKEN_USAGE"; issued="$2"; shift ;;
+            --issued=*) issued="${1#--issued=}" ;;
+            -*) die "知らないオプションです: $1" ;;
+            *) [[ -z "$name" ]] || die "$TOKEN_USAGE"; name="$1" ;;
+        esac
+        shift
+    done
+    [[ -n "$name" ]] || die "$TOKEN_USAGE"
+    valid_name "$name"
+    [[ "$name" != cam && -e "$BIN/$name" ]] || die "$name はありません（cam list）"
+    [[ -d "$PROFILES/$name" ]] || die "$name は ~/.claude のログインで起動するコマンドです。setup-token はプロファイルのコマンド（cam add <名前>）にだけ入れられます"
+    if [[ $remove == 1 ]]; then
+        is_setup_token "$name" || die "$name には setup-token が入っていません"
+        setup_token_forget "$name"
+        echo "外した: $name は次の起動から /login の資格情報で動きます（動いている $name のセッションはそのまま）"
+        return 0
+    fi
+    now=$(date +%s)
+    if [[ -n "$issued" ]]; then
+        [[ "$issued" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--issued は YYYY-MM-DD で書きます: $issued"
+        at=$(date -j -f '%Y-%m-%d %H:%M:%S' "$issued 00:00:00" +%s 2>/dev/null) || die "--issued の日付を読めません: $issued"
+        [[ "$(date -r "$at" +%Y-%m-%d)" == "$issued" ]] || die "ありえない日付です: $issued"
+        (( at <= now )) || die "--issued が先の日付です: $issued"
+    else
+        at=$now
+    fi
+    if [[ -t 0 ]]; then
+        printf '%s の setup-token（claude setup-token が出した sk-ant-oat01-…）を貼り付けて Enter（画面には出ません）: ' "$name" >&2
+        IFS= read -rs tok || true
+        echo >&2
+    else
+        IFS= read -r tok || true
+    fi
+    tok=${tok%$'\r'}
+    tok=${tok#"${tok%%[![:space:]]*}"}
+    tok=${tok%"${tok##*[![:space:]]}"}
+    [[ -n "$tok" ]] || die "トークンが空です。claude setup-token が出した sk-ant-oat01-… を標準入力で渡してください"
+    # security -i に1行で渡すので、形の違う値（空白や引用符を含むもの）はここで止める
+    [[ "$tok" =~ $SETUP_TOKEN_RE ]] || die "setup-token の形（sk-ant-oat01-…）ではありません"
+    if [[ $check == 1 ]]; then
+        echo "cam: トークンの持ち主を確かめます（claude -p /usage を1回。推論はしません）" >&2
+        owner=$(setup_token_owner "$tok")
+        [[ -n "$owner" ]] || die "トークンの持ち主を確かめられなかったので、登録しません。トークンが正しいかを確かめてください。ネットにつながらないなどで確かめられないときは --no-check を付けます"
+        want=$(jq -r '.oauthAccount.accountUuid | strings' "$PROFILES/$name/.claude.json" 2>/dev/null || true)
+        if [[ -n "$want" && "$want" != "$owner" ]]; then
+            other=$(owner_name "$owner")
+            if [[ -n "$other" ]]; then
+                die "このトークンは $other のアカウントのもので、$name のアカウントのものではありません。claude setup-token を、ブラウザで $name のアカウントを選んで作り直してください"
+            fi
+            die "このトークンは別のアカウント（UUID ${owner:0:8}…）のもので、$name のアカウントのものではありません。claude setup-token を、ブラウザで $name のアカウントを選んで作り直してください"
+        fi
+        [[ -n "$want" ]] || echo "cam: $name のプロファイルにログインの記録が無いので、アカウントは照合していません（トークンのアカウントの UUID は ${owner:0:8}…）" >&2
+    fi
+    # トークンを security の引数に載せないよう、security -i に標準入力でコマンドを渡す
+    printf 'add-generic-password -U -s %s -a %s -w %s\n' "$SETUP_TOKEN_SERVICE" "$name" "$tok" | security -i >/dev/null 2>&1 \
+        || die "Keychain に書けませんでした"
+    [[ "$(security find-generic-password -s "$SETUP_TOKEN_SERVICE" -a "$name" -w 2>/dev/null)" == "$tok" ]] \
+        || die "Keychain に書いた値を読み戻せませんでした"
+    mkdir -p "$SETUP_TOKEN_DIR"
+    chmod 700 "$SETUP_TOKEN_DIR"
+    tmp=$(mktemp "$SETUP_TOKEN_DIR/.$name.XXXXXX")
+    echo "$at $now $owner" >"$tmp"
+    mv "$tmp" "$SETUP_TOKEN_DIR/$name"
+    setup_token_info_v "$name"
+    echo "登録: $name は次の起動から setup-token で動きます（$(setup_token_until_text)。発行日から1年の見込み）"
+    echo "  動いている $name のセッションは今の資格情報のままです。setup-token では Remote Control と claude.ai のコネクタが使えません"
 }
 
 # Claude Code がそのコマンドのログインを置く Keychain の項目から claudeAiOauth（accessToken、expiresAt など）を JSON で読む。
@@ -1222,6 +1412,10 @@ usage_fresh_row() {
 usage_row() {
     local name="$1" now st five seven r5 r7 why fable rf at tmp
     now=$(date +%s)
+    if is_setup_token "$name"; then
+        setup_token_row "$name" "$now"
+        return 0
+    fi
     usage_fresh_row "$name" "$now" && return 0
     read -r st five seven r5 r7 why fable rf <<<"$(usage_of "$name")"
     why=${why:--}
@@ -1245,6 +1439,98 @@ usage_row() {
     echo "$name $st - - 0 0 0 $why - 0"
 }
 
+# setup-token のコマンドの使用率は statusline の入力の控えから読む（issue #95）。/api/oauth/usage は setup-token に
+# 403（oauth_scope_insufficient、user:profile が要る）を返す。Claude Code は statusline に渡す JSON の rate_limits に、
+# 推論の応答で知った5時間枠と7日枠を入れる（setup-token でも入ることを 2026-12-17 に coo で確かめた）。
+# 控えは <session_id>.json の1行の JSON で、この repo の cam-statusline か、同じ形で写す statusline の台本が書く。
+# CAM_STATUSLINE_DIRS（: 区切り）で置き場を変えられる
+STATUSLINE_DIRS="${CAM_STATUSLINE_DIRS:-$CAM_HOME/statusline:$MASTER/state/statusline}"
+# statusline の used_percentage は整数で、同じ時刻の API の値より1小さいことが多い（2026-12-17 の5アカウントで 36 対 37.0 など）。
+# 上限に届いたアカウントを使えると判定しないよう、1を足して読む（100 で止める）
+STATUSLINE_BIAS=1
+
+# statusline の控えから、プロファイルのコマンドごとに「名前 5h 5hのリセット 7d 7dのリセット 観測した時刻」を出す。
+# どのコマンドの値かは transcript_path（<プロファイル>/projects/…）で見分ける。観測した時刻は transcript の mtime にする。
+# 控えのファイルは、動いていないセッションでも statusline の更新のたびに書き直されるので、mtime は観測した時刻にならない。
+# transcript が無い控えと、5時間枠か7日枠の欠けた控えは使わない。枠ごとに、リセット時刻が今より先の値のうち、
+# いちばん大きい値とそのリセット時刻を取る。窓の中の使用率は減らないので、いちばん新しい観測と同じ値になる。
+# リセット前の窓が2つ以上あるのは、#95 より前に継いだトークンで別のアカウントの値が混じったときだけなので、
+# そのときも大きいほうを取る（使えないアカウントを使えると判定しない側）。
+# リセット時刻を過ぎた値しか無い枠は 0、リセット時刻 0 にする
+statusline_rows() {
+    local now="$1" d
+    local -a dirs=()
+    local IFS=:
+    for d in $STATUSLINE_DIRS; do
+        [[ -n "$d" && -d "$d" ]] && dirs+=("$d")
+    done
+    unset IFS
+    [[ ${#dirs[@]} -gt 0 ]] || return 0
+    find "${dirs[@]}" -maxdepth 1 -type f -name '*.json' -mtime -8 -print0 2>/dev/null | xargs -0 awk 1 2>/dev/null \
+        | jq -R -r --arg p "$PROFILES/" 'fromjson? | objects | select(.rate_limits | type == "object")
+            | select([.rate_limits.five_hour, .rate_limits.seven_day] | all(type == "object"
+                and (.used_percentage | type) == "number" and (.resets_at | type) == "number"))
+            | (.transcript_path | strings | select(startswith($p))) as $t
+            | ($t[($p | length):] | split("/")) as $s
+            | select(($s | length) > 2 and $s[1] == "projects" and ($s[0] | test("^[a-z][a-z0-9_-]*$")))
+            | def w($k): .rate_limits[$k] | if type == "object" and (.used_percentage | type) == "number"
+                  and (.resets_at | type) == "number" then "\(.used_percentage) \(.resets_at | floor)" else "- 0" end;
+            "\($s[0])\t\($t)\t\(w("five_hour"))\t\(w("seven_day"))"' 2>/dev/null >"$SL_TMP/obs" || true
+    [[ -s "$SL_TMP/obs" ]] || return 0
+    cut -f2 "$SL_TMP/obs" | LC_ALL=C sort -u | tr '\n' '\0' | xargs -0 stat -f '%m%t%N' 2>/dev/null >"$SL_TMP/mtime" || true
+    [[ -s "$SL_TMP/mtime" ]] || return 0
+    awk -F'\t' -v now="$now" -v bias="$STATUSLINE_BIAS" '
+        FNR == NR { m[$2] = $1; next }
+        !($2 in m) { next }
+        {
+            n = $1; if (!(n in at) || m[$2] > at[n]) at[n] = m[$2]
+            split($3, f, " "); split($4, s, " ")
+            if (f[1] != "-" && f[2] + 0 > now + 0 && (!(n in fu) || f[1] + 0 > fu[n] || (f[1] + 0 == fu[n] && f[2] + 0 > fr[n]))) { fu[n] = f[1] + 0; fr[n] = f[2] + 0 }
+            if (s[1] != "-" && s[2] + 0 > now + 0 && (!(n in su) || s[1] + 0 > su[n] || (s[1] + 0 == su[n] && s[2] + 0 > sr[n]))) { su[n] = s[1] + 0; sr[n] = s[2] + 0 }
+        }
+        function adj(v) { v += bias; return v > 100 ? 100 : v }
+        END {
+            for (n in at) printf "%s %s %d %s %d %d\n", n, (n in fu) ? adj(fu[n]) : 0, fr[n] + 0, (n in su) ? adj(su[n]) : 0, sr[n] + 0, at[n]
+        }' "$SL_TMP/mtime" "$SL_TMP/obs"
+}
+
+# setup-token のコマンドの行。statusline の控えの値を状態 ok、わけ statusline、取った時刻を観測した時刻で出す。
+# API の控え（cached）と違い、観測から STALE_SECONDS を過ぎても値の分かるコマンドとして扱う。statusline の値は
+# 待っても取り直せず、取り直せるのはそのコマンドを使ったときだけだから。窓の中の使用率は減らないので、
+# リセット前の値は今の値の下限になり、リセットを過ぎた枠は statusline_rows が 0 にする。
+# 観測の後にこの Mac の外（別の機械、claude.ai、statusline を出さない claude -p）で使った分は見えない。
+# Fable の週枠は statusline に無いので分からない（-）。ただし /login のときに API から取った控えの Fable の週枠が
+# 100% なら、そのリセット時刻までは確実に上限なので、その値を使う。100% 未満の古い値は下限にしかならず、
+# 今の値に見えるので使わない。
+# collect_usage は statusline_rows を1回だけ求め、SL_ROWS に入れてから各コマンドの usage_row を呼ぶ
+setup_token_row() {
+    local name="$1" now="$2" line five r5 seven r7 at cf cs c5 c7 cat fable=- rf=0 tmp
+    setup_token_info_v "$name"
+    if [[ "$(setup_token_due "$now")" == 2 ]]; then
+        echo "$name notoken - - 0 0 0 st-expired - 0"
+        return 0
+    fi
+    if [[ -z "${SL_ROWS+x}" ]]; then
+        tmp=$(mktemp -d)
+        SL_ROWS=$(SL_TMP="$tmp" statusline_rows "$now")
+        rm -rf "$tmp"
+    fi
+    line=$(awk -v n="$name" '$1 == n' <<<"$SL_ROWS")
+    if [[ -z "$line" ]]; then
+        echo "$name error - - 0 0 0 st-nodata - 0"
+        return 0
+    fi
+    read -r _ five r5 seven r7 at <<<"$line"
+    if [[ -f "$USAGE_CACHE/$name" ]] && read -r cf cs c5 c7 cat fable rf <"$USAGE_CACHE/$name" 2>/dev/null \
+        && [[ "$fable" =~ ^[0-9]+([.][0-9]+)?$ && "$rf" =~ ^[0-9]+$ ]] && (( rf > now )) \
+        && awk -v f="$fable" 'BEGIN { exit !(f >= 100) }'; then
+        :
+    else
+        fable=- rf=0
+    fi
+    echo "$name ok $five $seven $r5 $r7 $at statusline $fable $rf"
+}
+
 # リセット時刻（epoch 秒）をこの Mac の時刻で出す。不明なら「?」
 until_of() {
     if [[ "${1:-0}" -gt 0 ]]; then date -r "$1" "+$2"; else echo '?'; fi
@@ -1261,6 +1547,12 @@ collect_usage() {
     fi
     tmp=$(mktemp -d)
     shopt -s nullglob
+    for f in "$SETUP_TOKEN_DIR"/*; do
+        if [[ -e "$BIN/${f##*/}" ]]; then
+            SL_ROWS=$(SL_TMP="$tmp" statusline_rows "$(date +%s)")
+            break
+        fi
+    done
     for f in "$BIN"/*; do
         name=$(basename "$f")
         [[ "$name" == cam ]] && continue
@@ -1383,6 +1675,8 @@ reason_of() {
         login_ended)
             echo "ログインの期限切れで、更新できない。$2 を起動して /login する"
             return 0 ;;
+        st-expired) echo "setup-token の期限切れ。claude setup-token で作り直し、cam token $2 で入れ直す"; return 0 ;;
+        st-nodata) echo "statusline の控えに値が無い。一度 $2 を起動して1回やり取りすると出る"; return 0 ;;
     esac
     case "$1" in
         limited) echo "API に断られた（429）。しばらくすると取れる" ;;
@@ -1394,19 +1688,32 @@ reason_of() {
 # 控えから返した行（usage_fresh_row）には何秒前の値かを付け、最後に取り直し方を1行出す（issue #51）。
 # 秒数は、控えを使うか決めたときと同じ時計（date +%s）で数える。
 print_usage_rows() {
-    local name st five seven r5 r7 at why fable rf note fnote now fnow fresh=0
+    local name st five seven r5 r7 at why fable rf note fnote anote now fnow fresh=0
     now=${CAM_TEST_NOW:-$(date +%s)}
     fnow=$(date +%s)
     while read -r name st five seven r5 r7 at why fable rf; do
         [[ -n "$name" ]] || continue
+        anote=""
+        if [[ "$why" != st-expired ]] && is_setup_token "$name"; then
+            setup_token_info_v "$name"
+            if [[ "$(setup_token_due "$fnow")" == 1 ]]; then
+                anote="  ※ setup-token の期限が近い（$(setup_token_until_text)）。claude setup-token で作り直し、cam token $name で入れ直す"
+            else
+                anote="  ［setup-token、$(setup_token_until_text)］"
+            fi
+        fi
         if [[ "$st" != ok && "$st" != cached ]]; then
-            printf '  %-10s 不明（%s）\n' "$name" "$(reason_of "$st" "$name" "$why")"
+            printf '  %-10s 不明（%s）%s\n' "$name" "$(reason_of "$st" "$name" "$why")" "$anote"
             continue
         fi
         note=""
         if [[ "$st" == ok && "$why" == fresh ]]; then
             note="  ※ $(( fnow - at ))秒前に取った値"
             fresh=1
+        fi
+        if [[ "$st" == ok && "$why" == statusline ]]; then
+            note="  ※ $(date -r "$at" '+%-m/%-d %H:%M') に statusline で見た値に1を足したもの"
+            [[ "$fable" == - ]] && note+="。Fable の週枠は分からない"
         fi
         if [[ "$st" == cached ]]; then
             if [[ "$why" == expired || "$why" == login_ended ]]; then
@@ -1420,8 +1727,8 @@ print_usage_rows() {
         if [[ -n "$fable" && "$fable" != - ]]; then
             fnote=$(printf '  Fable %5.1f%%（%s まで）' "$fable" "$(until_of "${rf:-0}" '%-m/%-d %H:%M')")
         fi
-        printf '  %-10s 5h %5.1f%%（%s まで）  7d %5.1f%%（%s まで）%s%s\n' \
-            "$name" "$five" "$(until_of "$r5" '%H:%M')" "$seven" "$(until_of "$r7" '%-m/%-d %H:%M')" "$fnote" "$note"
+        printf '  %-10s 5h %5.1f%%（%s まで）  7d %5.1f%%（%s まで）%s%s%s\n' \
+            "$name" "$five" "$(until_of "$r5" '%H:%M')" "$seven" "$(until_of "$r7" '%-m/%-d %H:%M')" "$fnote" "$note" "$anote"
     done
     if [[ $fresh == 1 ]]; then
         echo "  ※ の「秒前に取った値」は、${USAGE_FRESH_SECONDS}秒以内に取った控えの値。取り直すなら CAM_USAGE_FRESH_SECONDS=0 cam usage"
@@ -1433,7 +1740,7 @@ print_usage_rows() {
 # 使用率が取れず控えも無いコマンドは five_hour などが null になる。
 # seven_day_fable は Fable の週枠の使用率（issue #41）。分からないとき（Fable の週枠の無いプラン、前の版の控え）は null。
 # from_cache は、値を API から取らず控えから返したか（issue #51）。cached の行と、USAGE_FRESH_SECONDS 以内の控えを
-# 状態 ok で返した行（as_of は控えを取った時刻）で true。
+# 状態 ok で返した行（as_of は控えを取った時刻）と、setup-token のコマンドの statusline の値（as_of は観測した時刻。issue #95）で true。
 # reason は ok と cached では null。ただしトークンかログインの期限切れの控え（cached）には期限切れの理由を入れる。
 # best は cam auto が選ぶコマンドで、選べないときは null。
 # choice は choose_of の結果（normal・fallback・none・unknown）。
@@ -1444,13 +1751,14 @@ print_usage_rows() {
 # $5 と $6 に、それぞれの名前を改行区切りで渡す。
 # model は cam auto が起動するときのモデルで、決まらなければ null。model_source はその出所か決まらないわけ。
 # watches_fable は、cam auto がそのコマンドの Fable の週枠を見るか（issue #43）。$7 に models_of_rows の行を渡す。
-# コマンドごとの値15個を jq の --args に並べて渡し、1回の jq でまとめて組み立てる（issue #47。前はコマンドごとに jq を起動していた）。
+# auth は起動に使う資格情報で、setup-token か login（issue #95）。token_expires_at は setup-token の期限の見込みで、login では null。
+# コマンドごとの値17個を jq の --args に並べて渡し、1回の jq でまとめて組み立てる（issue #47。前はコマンドごとに jq を起動していた）。
 # 値は前の版の --arg と同じく、改行や区切りの文字を含んでもそのまま渡る（.claude.json に値が2つあるとメールが2行になる）。
 # - で始まる値を jq がオプションと読まないよう、どの値にも頭に x を付けて渡し、jq の中で落とす。
 # $8 に -c を渡すと1行で出す。
 usage_json() {
     local rows="$1" mode="$2" best="$3" next_at="$4" targets="${5:-}" refreshing="${6:-}" models="${7:-}"
-    local name st five seven r5 r7 at why fable rf model msrc watch line
+    local name st five seven r5 r7 at why fable rf model msrc watch line auth texp
     local -a fmt=() vals=()
     [[ "${8:-}" == -c ]] && fmt=(-c)
     load_json_facts "$rows"
@@ -1464,20 +1772,26 @@ usage_json() {
             model=$T1 msrc=$T2 watch=$T3
         fi
         if [[ -d "$PROFILES/$name" ]]; then json_fact "$PROFILES/$name/.claude.json"; else json_fact "$MASTER_JSON"; fi
+        auth=login texp=""
+        if is_setup_token "$name"; then
+            setup_token_info_v "$name"
+            auth=setup-token texp=$ST_EXPIRES
+        fi
         vals+=("x$name" "x$FACT_EMAIL" "x$st" "x$(reason_of "$st" "$name" "$why")" "x$why" "x$five" "x$seven" "x$r5" "x$r7"
-            "x$at" "x$fable" "x$rf" "x${model:-}" "x${msrc:-}" "x${watch:-1}")
+            "x$at" "x$fable" "x$rf" "x${model:-}" "x${msrc:-}" "x${watch:-1}" "x$auth" "x$texp")
     done <<<"$rows"
     jq -n ${fmt[@]+"${fmt[@]}"} --arg mode "$mode" --arg best "$best" --arg next_at "${next_at:-0}" \
         --arg targets "$targets" --arg refreshing "$refreshing" --argjson now "${USAGE_NOW:-$(date +%s)}" \
         'def num: if . == "" or . == "-" then null else tonumber end;
          def at: if . == "" or . == "0" then null else tonumber end;
-         $ARGS.positional | map(.[1:]) | if length % 15 != 0 then error("cam: usage_json の値の数が違う") else . end
-         | [range(0; length; 15) as $i | .[$i:$i + 15]
-          | . as [$name, $email, $st, $reason, $why, $five, $seven, $r5, $r7, $at, $fable, $rf, $model, $msrc, $watch]
+         $ARGS.positional | map(.[1:]) | if length % 17 != 0 then error("cam: usage_json の値の数が違う") else . end
+         | [range(0; length; 17) as $i | .[$i:$i + 17]
+          | . as [$name, $email, $st, $reason, $why, $five, $seven, $r5, $r7, $at, $fable, $rf, $model, $msrc, $watch, $auth, $texp]
           | {name: $name, email: $email, status: $st,
              reason: (if $st == "ok" or ($st == "cached" and $why != "expired" and $why != "login_ended") then null else $reason end),
+             auth: $auth, token_expires_at: ($texp | at),
              as_of: ($at | at),
-             from_cache: ($st == "cached" or ($st == "ok" and $why == "fresh")),
+             from_cache: ($st == "cached" or ($st == "ok" and ($why == "fresh" or $why == "statusline"))),
              five_hour: ($five | num), seven_day: ($seven | num),
              five_hour_resets_at: ($r5 | at), seven_day_resets_at: ($r7 | at),
              seven_day_fable: ($fable | num), seven_day_fable_resets_at: ($rf | at),
@@ -1926,6 +2240,14 @@ cmd_auto() {
             print_usage_rows <<<"$rows" >&2 ;;
     esac
     echo "cam: モデル: $(model_text "$models" "$best")" >&2
+    if is_setup_token "$best"; then
+        setup_token_info_v "$best"
+        echo "cam: $best は setup-token で起動します（$(setup_token_until_text)）" >&2
+        if awk -F'\t' -v n="$best" '$1 == n && $4 == "1" { f = 1 } END { exit !f }' <<<"$models" \
+            && awk -v n="$best" '$1 == n && $9 == "-" { f = 1 } END { exit !f }' <<<"$rows"; then
+            echo "cam: $best の Fable の週枠は分からない（setup-token では見えない）。Fable の上限で止まったら、cam auto --model opus か別のコマンドで起動し直す" >&2
+        fi
+    fi
     session_args "$@"
     [[ ${#SESSION_ARGS[@]} -eq 0 ]] || echo "cam: セッションの名前: ${SESSION_ARGS[3]}" >&2
     exec "$BIN/$best" "${@:1:SESSION_AT}" ${SESSION_ARGS[@]+"${SESSION_ARGS[@]}"} "${@:SESSION_AT+1}"
@@ -2035,6 +2357,11 @@ running_pids_of() {
 refresh_one() {
     local name="$1" dir oauth exp rexp now at pids lock rc after_oauth after_exp log work v with=""
     local -a cmd=(env) vars=() running=()
+    if is_setup_token "$name"; then
+        setup_token_info_v "$name"
+        printf '%-10s 飛ばした: setup-token で起動するコマンド（更新はしない。%s）\n' "$name" "$(setup_token_until_text)"
+        return 0
+    fi
     now=$(date +%s)
     dir=$(config_dir_of "$name")
     oauth=$(oauth_of "$name")
@@ -2500,6 +2827,7 @@ case "${1:-}" in
     add) shift; cmd_add "$@" ;;
     refresh) shift; cmd_refresh "$@" ;;
     re) shift; cmd_re "$@" ;;
+    token) shift; cmd_token "$@" ;;
     auto) shift; cmd_auto "$@" ;;
     usage) shift; cmd_usage "$@" ;;
     list|ls) cmd_list ;;
@@ -2524,6 +2852,8 @@ cam: Claude Code をアカウントごとのコマンドで起動する
   cam sync <名前> [--trust] 共有リンクと MCP を同期（起動時に自動で行う）
                             （--trust を付けると、cam trust も同じ読み込みで行う。起動用コマンドが使う）
   cam trust                 今のフォルダを全アカウントで信頼済みにする（起動時に自動で行う）
+  cam token <名前>          claude setup-token のトークンを標準入力から読み、<名前> をそのトークンで起動する
+                            （--issued YYYY-MM-DD で発行日、--no-check で持ち主の確かめを飛ばす。--remove で外す）
   cam remove <名前>         コマンドとプロファイルを消す
 EOF
     ;;

@@ -13,11 +13,19 @@ export HOME="$tmp"
 B="$HOME/.cam/bin"; P="$HOME/.cam/profiles"
 mkdir -p "$B" "$P/p3" "$HOME/.claude"; ln -s "$CAM" "$B/cam"
 [[ "$B/cam" -ef "$CAM" ]] || { echo "中断: 偽 HOME の cam が試す cam を指していない"; exit 2; }
-# 今の形の起動用コマンド（cam の launcher_text_v と同じ文面。#84 で前段を cam sync <名前> --trust の1行にした）
+# 今の形の起動用コマンド（cam の launcher_text_v と同じ文面。#84 で前段を cam sync <名前> --trust の1行にした。
+# #95 で継いだトークンの変数を外す行と、setup-token のトークンを Keychain から読む行を足した）
 current() {
     printf '%s\n' '#!/bin/bash' \
         "# cam: p3 は ~/.cam/profiles/p3 で起動する" \
         "\"$B/cam\" sync \"p3\" --trust || true" \
+        "unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN" \
+        "if [[ -f \"$HOME/.cam/setup-token/p3\" ]]; then" \
+        "    t=\$(security find-generic-password -s cam-setup-token -a \"p3\" -w 2>/dev/null) || t=\"\"" \
+        "    re='^sk-ant-oat01-[A-Za-z0-9_-]{20,}\$'" \
+        "    [[ \"\$t\" =~ \$re ]] || { echo \"cam: p3 の setup-token を Keychain から読めません。cam token p3 で入れ直すか、cam token p3 --remove で /login に戻してください\" >&2; exit 1; }" \
+        "    export CLAUDE_CODE_OAUTH_TOKEN=\"\$t\"" \
+        "fi" \
         "CLAUDE_CONFIG_DIR=\"$P/p3\" exec claude \"\$@\""
 }
 # その exec の前に、本人が1行足したもの

@@ -46,6 +46,7 @@ rc=$?
 echo "$rc" >"$OUT/exit_code.txt"
 (cd "$HOME" && find . \( -type f -o -type l \) | LC_ALL=C sort) >"$OUT/home_files.txt"
 cat "$FX/claude_calls" >"$OUT/claude_calls.txt" 2>/dev/null || : >"$OUT/claude_calls.txt"
+cat "$FX/security_calls" >"$OUT/security_calls.txt" 2>/dev/null || : >"$OUT/security_calls.txt"
 cat "$OUT/command.txt"
 echo "---- stdout"; cat "$OUT/stdout.txt"
 echo "---- stderr"; cat "$OUT/stderr.txt"

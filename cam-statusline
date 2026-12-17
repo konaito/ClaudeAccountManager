@@ -1,0 +1,16 @@
+#!/bin/bash
+# Claude Code の statusLine.command に置く台本（issue #95）。標準入力の JSON を ~/.cam/statusline/<session_id>.json に写し、
+# 引数があれば、同じ JSON を標準入力にしてそのコマンドを走らせる（今の statusline の表示をそのまま出す）。
+# cam usage は、setup-token のコマンドの使用率を、この写しの rate_limits から読む。cam は呼ばない。
+# 使い方: settings.json の statusLine.command を「<この台本> [今の statusline のコマンド...]」にする
+set -u
+in=$(cat)
+d="${CAM_STATUSLINE_DIR:-$HOME/.cam/statusline}"
+id=$(printf '%s' "$in" | jq -r '.session_id // empty | strings' 2>/dev/null)
+if [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] && mkdir -p "$d" 2>/dev/null; then
+    # 新しいセッションの最初の1回だけ、7日より前の写しを消す。7日枠のリセットを過ぎた値しか入っていないため
+    [[ -e "$d/$id.json" ]] || find "$d" -maxdepth 1 -name '*.json' -mtime +7 -delete 2>/dev/null
+    t=$(mktemp "$d/.$id.XXXXXX" 2>/dev/null) && printf '%s' "$in" >"$t" && mv -f "$t" "$d/$id.json"
+fi
+[[ $# -gt 0 ]] || exit 0
+printf '%s' "$in" | "$@"
