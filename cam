@@ -1378,7 +1378,7 @@ choose_of() {
 reason_of() {
     case "${3:-}" in
         expired)
-            echo "トークンの期限切れ。CamBar が画面のついている間に更新する（すぐなら cam refresh $2）"
+            echo "トークンの期限切れ。CamBar が画面のついている間に更新する。すぐなら cam refresh $2"
             return 0 ;;
         login_ended)
             echo "ログインの期限切れで、更新できない。$2 を起動して /login する"

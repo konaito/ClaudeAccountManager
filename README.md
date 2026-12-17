@@ -425,7 +425,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 
 ログを掃除するアプリがこのファイルを消すと、launchd が開いた標準エラーは消えたファイルを指したままになります。CamBar は1行書くたびに標準エラーのリンク数を見て、0 なら同じ場所に開き直します（#94）。
 
-見た目を確かめるときは `menubar/preview.sh` を走らせます。決まった状況の `cam usage --json` を一時ディレクトリの HOME で作り、メニューの中身を `menubar/.build/preview/` に PNG で書き出し、メニューバーのタイトルを標準出力に出します。本物の設定・Keychain・API には触らず、メニューバーにも何も出しません。`expired.png` と `refreshing.png` は、同じ状況の更新前と更新中の表示です。`short_reason.png` は、5時間枠が「不明」で理由の文が短い行の表示です（#35）。
+見た目を確かめるときは `menubar/preview.sh` を走らせます。決まった状況の `cam usage --json` を一時ディレクトリの HOME で作り、メニューの中身を `menubar/.build/preview/` に PNG で書き出し、メニューバーのタイトルを標準出力に出します。本物の設定・Keychain・API には触らず、メニューバーにも何も出しません。`expired.png` と `refreshing.png` は、同じ状況の更新前と更新中の表示です。`short_reason.png` は、5時間枠が「不明」で理由の文が短い行の表示です（#35）。`login_ended.png` は、ログインの期限切れの行と、5時間以内の控えのある期限切れの行の表示です（#94）。
 
 アプリが cam を呼ぶところを確かめるときは、`CamBar --poll --display on|off|asleep` を使います。メニューバーに何も出さず、アプリと同じ1回ぶんの読み取りを走らせ、受け取った JSON の要約を標準出力に、記録を標準エラーに出します。画面の状態は引数で渡し、本物の画面は見ません。一時 HOME と `CAM_TEST_*` で差し替えた試験（`tests/cambar_poll_test.sh`）からだけ使ってください。本物の HOME で `--display on` を付けると、本物のアカウントの更新が走ります。`CAM_BIN` と `CAM_TEST_KEYCHAIN` が無ければ断ります。`CamBar --display-state` は、今の画面の判定を出します。
 

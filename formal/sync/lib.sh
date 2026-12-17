@@ -19,7 +19,7 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # PR #90 の側（87d8441）に main（360f2c5）を merge した cam（235d02e）は 03ce9ae8…bf99。
 # それに #92（RUNTIME_DIRS に themes と output-styles を足す）を重ねた cam（4a7a7a4）は f1122457…401a1。この値で流したのは s15.sh と links.sh だけ。
 # 今の値は、それに #94（CamBar の更新の対象、ログインの期限切れ。同期の部分は変えていない）を重ねた cam のもの。cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=18e3b29c6b01742575b3b6261476f9427e88652a55e67cdb270c065351622141
+CAM_SHA_EXPECTED=b6d332f820cf6b6baa7937bafb94c572785a47cf6dd56386b0965f1a2ee1c3fb
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"
