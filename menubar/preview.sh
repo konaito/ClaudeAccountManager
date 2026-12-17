@@ -94,3 +94,17 @@ ceo ok 35.0 55.0 $(at "2026-12-02 23:00") $(at "2026-12-06 09:00") $(at "2026-12
 coo limited - - 0 0 0 -
 dev error - - 0 0 0 -
 EOF
+
+# setup-token のコマンド（issue #95）。agent は期限が先、ceo は期限の30日前を切った、shared は見込みの期限を過ぎた。
+# 目印（~/.cam/setup-token/<名前>）の発行日だけを置く。使用率の行は cam が setup-token のコマンドに出す形
+mkdir -p "$tmp/home/.cam/setup-token"
+echo "$(at "2026-12-17 00:00") $(at "2026-12-17 00:00") -" >"$tmp/home/.cam/setup-token/agent"
+echo "$(at "2025-12-30 00:00") $(at "2025-12-30 00:00") -" >"$tmp/home/.cam/setup-token/ceo"
+echo "$(at "2025-12-01 00:00") $(at "2025-12-01 00:00") -" >"$tmp/home/.cam/setup-token/shared"
+scenario setup_token "2026-12-17 19:00" <<EOF
+agent error - - 0 0 0 setup-token
+ceo error - - 0 0 0 setup-token
+coo ok 20.0 58.0 $(at "2026-12-17 22:00") $(at "2026-12-21 10:00") $(at "2026-12-17 19:00")
+shared notoken - - 0 0 0 st-expired
+EOF
+rm -rf "$tmp/home/.cam/setup-token"
