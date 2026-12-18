@@ -35,7 +35,17 @@ make_fake_home() {
     copy_shape "$SRC/.claude" "$H/.claude"
     for p in "$SRC/.cam/profiles"/*; do copy_shape "$p" "$H/.cam/profiles/${p##*/}"; done
     # モデルの決め方が本物と同じ分岐を通るよう、中身ごと写すもの
-    [[ -f "$SRC/.claude/settings.json" ]] && cat "$SRC/.claude/settings.json" >"$H/.claude/settings.json"
+    # 本物の settings.json が $HOME の下の別のフォルダへのリンク（dotfiles の repo など）なら、copy_shape が $H の下に
+    # 張り直したリンクの先にフォルダが無く、写せない。先にフォルダを作る（issue #101）
+    if [[ -f "$SRC/.claude/settings.json" ]]; then
+        f="$H/.claude/settings.json"
+        if [[ -L "$f" ]]; then
+            p=$(readlink "$f")
+            [[ "$p" == /* ]] || p="$H/.claude/$p"
+            [[ "$p" == "$H"/* ]] && mkdir -p "$(dirname "$p")"
+        fi
+        cat "$SRC/.claude/settings.json" >"$f"
+    fi
     for p in "$SRC/.cam/profiles"/*; do
         f="$p/remote-settings.json"
         [[ -f "$f" && ! -L "$f" ]] && cp "$f" "$H/.cam/profiles/${p##*/}/remote-settings.json"

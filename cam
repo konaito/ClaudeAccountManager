@@ -1456,7 +1456,9 @@ STATUSLINE_BIAS=1
 # いちばん大きい値とそのリセット時刻を取る。窓の中の使用率は減らないので、いちばん新しい観測と同じ値になる。
 # リセット前の窓が2つ以上あるのは、#95 より前に継いだトークンで別のアカウントの値が混じったときだけなので、
 # そのときも大きいほうを取る（使えないアカウントを使えると判定しない側）。
-# リセット時刻を過ぎた値しか無い枠は 0、リセット時刻 0 にする
+# リセット時刻を過ぎた値しか無い枠は 0、リセット時刻 0 にする。
+# 控えは最後に改行の無いファイルなので、jq -R に渡す前に grep -h -a '' で1ファイル1行以上につなぐ（cat では前のファイルの
+# 最後の行と次のファイルの最初の行が1行になる。awk 1 と同じ出力で、awk 1 より速い。issue #101）
 statusline_rows() {
     local now="$1" d
     local -a dirs=()
@@ -1466,7 +1468,7 @@ statusline_rows() {
     done
     unset IFS
     [[ ${#dirs[@]} -gt 0 ]] || return 0
-    find "${dirs[@]}" -maxdepth 1 -type f -name '*.json' -mtime -8 -print0 2>/dev/null | xargs -0 awk 1 2>/dev/null \
+    find "${dirs[@]}" -maxdepth 1 -type f -name '*.json' -mtime -8 -print0 2>/dev/null | xargs -0 grep -h -a '' 2>/dev/null \
         | jq -R -r --arg p "$PROFILES/" 'fromjson? | objects | select(.rate_limits | type == "object")
             | select([.rate_limits.five_hour, .rate_limits.seven_day] | all(type == "object"
                 and (.used_percentage | type) == "number" and (.resets_at | type) == "number"))
@@ -1477,7 +1479,7 @@ statusline_rows() {
                   and (.resets_at | type) == "number" then "\(.used_percentage) \(.resets_at | floor)" else "- 0" end;
             "\($s[0])\t\($t)\t\(w("five_hour"))\t\(w("seven_day"))"' 2>/dev/null >"$SL_TMP/obs" || true
     [[ -s "$SL_TMP/obs" ]] || return 0
-    cut -f2 "$SL_TMP/obs" | LC_ALL=C sort -u | tr '\n' '\0' | xargs -0 stat -f '%m%t%N' 2>/dev/null >"$SL_TMP/mtime" || true
+    cut -f2 "$SL_TMP/obs" | tr '\n' '\0' | xargs -0 stat -f '%m%t%N' 2>/dev/null >"$SL_TMP/mtime" || true
     [[ -s "$SL_TMP/mtime" ]] || return 0
     awk -F'\t' -v now="$now" -v bias="$STATUSLINE_BIAS" '
         FNR == NR { m[$2] = $1; next }
@@ -1540,7 +1542,8 @@ until_of() {
 # API は全コマンド同時に呼び、並びはコマンド順に戻す。
 # CAM_TEST_USAGE にファイルを渡すと、API と控えを使わずにその中身を返す（選び方を試す用）。
 collect_usage() {
-    local f name tmp i=0 j
+    local f name tmp i=0
+    local -a outs=()
     if [[ -n "${CAM_TEST_USAGE:-}" ]]; then
         cat "$CAM_TEST_USAGE"
         return 0
@@ -1554,13 +1557,14 @@ collect_usage() {
         fi
     done
     for f in "$BIN"/*; do
-        name=$(basename "$f")
+        name=${f##*/}
         [[ "$name" == cam ]] && continue
         i=$((i + 1))
         usage_row "$name" >"$tmp/$i" &
+        outs+=("$tmp/$i")
     done
     wait
-    for ((j = 1; j <= i; j++)); do cat "$tmp/$j"; done
+    ((i == 0)) || cat "${outs[@]}"
     rm -rf "$tmp"
 }
 
@@ -2182,9 +2186,11 @@ models_of_rows() {
 
 # mask_fable <collect_usage の行> <models_of_rows の行>。Fable の週枠を見ないコマンドの9・10列目を「- 0」にする。
 # choose_of と fallback_of には、これを通した行を渡す（表示には元の行を使う）
+# models_of_rows の行は環境変数で渡し、1つの awk で済ませる（issue #101。前はプロセス置換2つと awk 2つだった）
 mask_fable() {
-    awk 'NR == FNR { split($0, f, "\t"); if (f[4] == "0") off[f[1]] = 1; next }
-        { if (off[$1]) { $9 = "-"; $10 = 0 } print }' <(printf '%s\n' "$2") <(printf '%s\n' "$1") | awk 'NF'
+    CAM_MASK_MODELS="$2" awk 'BEGIN { n = split(ENVIRON["CAM_MASK_MODELS"], m, "\n")
+                                      for (i = 1; i <= n; i++) { split(m[i], f, "\t"); if (f[4] == "0") off[f[1]] = 1 } }
+        { if (off[$1]) { $9 = "-"; $10 = 0 } if (NF) print }' <<<"$1"
 }
 
 # model_text <models_of_rows の行> [<名前>]。モデルの1行。名前を渡すとそのコマンドの分だけ
@@ -2207,16 +2213,58 @@ model_text() {
         }' <<<"$models"
 }
 
+# collect_usage が出す行の名前を、同じ並びで1行ずつ AUTO_SEED に入れる（issue #101）。CAM_TEST_USAGE のときはその中身
+AUTO_SEED=""
+auto_seed_v() {
+    local f
+    AUTO_SEED=""
+    if [[ -n "${CAM_TEST_USAGE:-}" ]]; then
+        AUTO_SEED=$(cat "$CAM_TEST_USAGE" 2>/dev/null) || AUTO_SEED=""
+        return 0
+    fi
+    for f in "$BIN"/*; do
+        [[ -e "$f" || -L "$f" ]] || continue
+        [[ "${f##*/}" == cam ]] && continue
+        AUTO_SEED+="${f##*/}"$'\n'
+    done
+}
+
+# row_names_v <行>。models_of_rows と同じ読み方で、行の名前を改行区切りで ROW_NAMES に入れる
+ROW_NAMES=""
+row_names_v() {
+    local name rest
+    ROW_NAMES=""
+    while read -r name rest; do
+        [[ -n "$name" ]] && ROW_NAMES+="$name"$'\n'
+    done <<<"$1"
+    return 0
+}
+
 # 7日枠の保護枠を残す方式で選んだコマンドを起動する。起動するモデルと出所を1行だけ標準エラーに出す（issue #43）。
 # 保護枠を使うときは、もう1行知らせる。全コマンドが上限なら起動しない。
 # 起動するモデルが Fable でないコマンドは、Fable の週枠を見ずに選ぶ（models_of_rows、mask_fable）。
 # 通常候補が無い（fallback か unknown）とき、トークンの期限切れで値の分からないコマンドがあれば、
 # cam refresh で1つずつ更新し、使用率を取り直してから選び直す（issue #29。auto_refresh）。
 cmd_auto() {
-    local rows models mode best next_at targets
+    local rows models mode best next_at targets out rc names
+    # models_of_rows は行の名前の列しか読まないので、名前を先に求め、.claude.json を読む jq を collect_usage と並べて走らせる（issue #101）。
+    # $(...) と同じく set -e を外して走らせ、終わったときの状態を最後の行に付けて受け取る（プロセス置換は set -e を引き継ぐ）。
+    # 行の名前が先に求めた名前と違えば、前と同じく行から求め直す
+    auto_seed_v
+    exec 3< <(set +e; models_of_rows "$AUTO_SEED" "$@"; printf '\n%s' "$?")
     rows=$(collect_usage)
+    out=$(cat <&3)
+    exec 3<&-
     [[ -n "$rows" ]] || die "コマンドがありません（cam add）"
-    models=$(models_of_rows "$rows" "$@")
+    rc=${out##*$'\n'} models=${out%$'\n'*}
+    models="${models%"${models##*[!$'\n']}"}"
+    row_names_v "$AUTO_SEED"; names=$ROW_NAMES
+    row_names_v "$rows"
+    if [[ "$rc" =~ ^[0-9]+$ && "$ROW_NAMES" == "$names" ]]; then
+        ((rc == 0)) || exit "$rc"
+    else
+        models=$(models_of_rows "$rows" "$@")
+    fi
     read -r mode best next_at <<<"$(mask_fable "$rows" "$models" | choose_of)"
     if [[ "$mode" == fallback || "$mode" == unknown ]]; then
         targets=$(auto_refresh_targets <<<"$rows")
