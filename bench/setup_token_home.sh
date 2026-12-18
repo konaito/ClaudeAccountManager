@@ -44,7 +44,7 @@ add_setup_token_shape() {
 #!/bin/sh
 # cam-bench-fake
 case " $* " in
-    *" -s cam-setup-token "*) echo "sk-ant-oat01-benchbenchbenchbenchbenchbench"; exit 0 ;;
+    *" -s cam-setup-token "*) echo "sk-ant-""oat01-FAKEbenchTOKEN_0123456789abcdefghijklmnop"; exit 0 ;;
 esac
 exit 44
 EOF
