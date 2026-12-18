@@ -1,6 +1,6 @@
 # 起動用コマンドの前段（cam trust と cam sync）
 
-起動用コマンド（`~/.cam/bin/<名前>`）は、claude を起動する前に `cam sync <名前> --trust` を1回呼ぶ（`--default` のコマンドは `cam trust` だけ）。#84 より前の版は `cam trust` と `cam sync <名前>` を順に呼んでいた。`--trust` は `cam trust` と同じ書き込みを、同期と同じ1回の読み込みで行う。`cam trust` は起動したフォルダを全部の `.claude.json` で信頼済みにする。`cam sync` は共有リンクを張り直し、MCP・信頼済みフォルダ・共通の値・settings.json の model を全プロファイルと `~/.claude.json` でそろえ、前の版の起動用コマンドを作り直す。どちらも、何も変わっていなければ何も書かず、何も言わない。
+起動用コマンド（`~/.cam/bin/<名前>`）は、claude を起動する前に `cam sync <名前> --trust` を1回呼ぶ（`--default` のコマンドは `cam trust` だけ）。#101 段2 から、起動用コマンドは `cam sync <名前> --trust --bg` を裏で起動し、cam が起動するプロファイルの `.claude.json` を書いて1行を返したら claude を exec する。残りの `.claude.json` は cam が裏で書く（ログは `~/.cam/sync-bg.log`、状態は `~/.cam/sync-bg.state`）。この台本のシーンは `cam sync <名前> --trust` を直接走らせるので、全部を書き終えてから終わる同期の形を見ている。裏で書く形は `tests/sync_bg_test.sh` で見る。#84 より前の版は `cam trust` と `cam sync <名前>` を順に呼んでいた。`--trust` は `cam trust` と同じ書き込みを、同期と同じ1回の読み込みで行う。`cam trust` は起動したフォルダを全部の `.claude.json` で信頼済みにする。`cam sync` は共有リンクを張り直し、MCP・信頼済みフォルダ・共通の値・settings.json の model を全プロファイルと `~/.claude.json` でそろえ、前の版の起動用コマンドを作り直す。どちらも、何も変わっていなければ何も書かず、何も言わない。
 
 ## Sub-features
 

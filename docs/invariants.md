@@ -158,3 +158,7 @@
 - S10 の前提: pid の無いロックと `.sync.break` を1分で古いとみなす決まりは、「生きている cam は mkdir から1分以内に pid を書く」「`.sync.break` を1分以内に手放す」ことを前提にしている。機械のスリープなどでこの間に1分を超えて止まると、2つが同時に持ちうる（TLC の Lock_fix_nopid、Lock_fix_nobreak）
 - S10 の #77: pid を消すとロックの mtime は新しくなる（APFS で確かめた）。#72 の解放で穴が開くのは、A が rm と rmdir の間で1分を超えて止まったときだけだった。再現は touch -t で1分の経過を作った
 - S12 と R4（並行）の再現は、Claude Code 本体と本物の claude を走らせていない。消えた oauthAccount が何に響くか、2回の更新で本物のトークンが壊れるかは確かめていない
+- S1・S4・S7 の「同期の後」（#101 段2）: 起動用コマンドの同期（`cam sync <名前> --trust --bg`）は、計画を前と同じく1回だけ立て、書く順も settings.json の model を前に移したほかは前と同じにして、起動するプロファイルの `.claude.json` を書いた時点で claude を exec させ、残りを裏で書く。そのため「同期の後」を次の2つに分けて読む
+  - (a) 起動する claude が読む、起動するプロファイルの `.claude.json` は、claude の exec より前に同期が済んでいる。settings.json の model も exec より前に書く。どの claude にとっても、自分の `.claude.json` が起動の前にそろっているという保証は前と同じ
+  - (b) ほかのプロファイルの `.claude.json` と `~/.claude.json`、共通の値の控え（`~/.cam/shared-config.json`）は、裏の cam がロックを手放した時点で済んでいる。裏の cam はロックを取ってから手放すまで同じ1つのプロセスで、ロックの持ち方は前と同じ（S10 の Lock.tla はそのまま当てはまる）
+  - 例外として、プロファイルで足した MCP を大元に取り込む回と、読めない `.claude.json` があって1つずつ同期する回は、前と同じく全部を exec より前に書く。直接打つ `cam sync <名前> [--trust]` も前と同じく全部を書いてから終わる。有界検査（formal/sync）と verify-cam の prefix_* は、この同期の形を走らせている

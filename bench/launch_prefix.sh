@@ -28,7 +28,8 @@ H="$HNEW"; make_fake_home "$NEW"
 
 . "$REPO/bench/stats.sh"
 # 版の起動用コマンドの前段が1回の呼び出しか（cam の中の起動用コマンドの文面で見分ける）
-one_call() { grep -q 'sync \\"$name\\" --trust || true' "$1"; }
+# #101 段2 からは --bg を付けて裏で起動する形（ここでは前段を直接 cam sync <名前> --trust で走らせ、全部を書き終えるまでを測る）
+one_call() { grep -Eq 'sync \\"\$name\\" --trust( --bg &\))? \|\| true' "$1"; }
 ONE_OLD=0 ONE_NEW=0
 one_call "$OLD" && ONE_OLD=1
 one_call "$NEW" && ONE_NEW=1

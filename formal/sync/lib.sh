@@ -22,7 +22,7 @@ CAM="${CAM49_CAM:-$ROOT/cam}"
 # それに #95（setup-token。起動用コマンドの形を変えた。同期の部分は変えていない）を重ねた cam は 03ea7da5…9adf。
 # 今の値は、それに #101（cam auto の前段を並べた。.claude.json の1ファイルの書き込みを jq 1回にした（sync_claude_json_file））を重ねた cam のもの。
 # cam を直したら、流し直す前にここを直す
-CAM_SHA_EXPECTED=380bbce5f79f7f84bc0bfd3ca2be140e8141c389655af6a62b8f836919bc77da
+CAM_SHA_EXPECTED=c62829921bf6c1c8c1ca9a62c21f23dfd760c1f75fa4cd61aa4b4f211792b997
 ART="${CAM49_ART:-/Users/konaito/Documents/cam/artifacts/issue-49/sync}"
 # 本物の HOME。最初に source した時点の値を子プロセスへ引き継ぐ
 export CAM49_REAL_HOME="${CAM49_REAL_HOME:-$HOME}"

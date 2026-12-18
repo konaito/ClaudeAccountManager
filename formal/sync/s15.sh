@@ -63,6 +63,9 @@ setup_token_forget()|~/.cam/setup-token/<名前> の rm と、Keychain の cam-s
 setup_token_owner()|一時フォルダ2つ（mktemp -d。claude -p /usage がその1つを CLAUDE_CONFIG_DIR にして書く。最後に rm -rf で消す）と、claude の出力の >/dev/null。.claude.json と Claude Code-credentials* には書かない（#95）
 statusline_rows()|呼び出し元が作った一時フォルダ（SL_TMP）の中の obs と mtime だけ（#95）
 setup_token_row()|一時フォルダの mktemp -d と、その rm -rf だけ（#95）
+sync_bg_start()|~/.cam/sync-bg.state に notified=1 の1行を足す（>>）だけ。.claude.json には書かない（#101 段2）
+sync_bg_ready()|~/.cam/sync-bg.log の切り詰め（tail -c で同じフォルダの一時ファイルに書いて mv）と、標準出力・標準エラーをログへ付け替える exec >> だけ（#101 段2）
+sync_bg_state()|~/.cam/sync-bg.state（同じフォルダの一時ファイル sync-bg.state.<pid> に printf して mv）と、失敗したときのその rm だけ（#101 段2）
 (top)|書き込みなし（文字列の定数）
 EOF
 known=$(sed -n '/^sync_claude_json()|/,/^(top)|/p' "$0" | cut -d'|' -f1 | sort -u)
