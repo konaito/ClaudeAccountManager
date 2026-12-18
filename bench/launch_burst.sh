@@ -7,7 +7,10 @@
 # 段2の起動用コマンドは裏の cam がロックを持ったまま残りを書くので、次の起動はそのロックを待ちうる。2回目以降の待ちが
 # 前の版より長くならないかを見る。
 # 一時 HOME は版ごとに1つずつ、bench/fake_home.sh と bench/setup_token_home.sh で作る。本物には書かない。
-# 使い方: [SPACED=5] bench/launch_burst.sh [回数=5] [比べる版=origin/main] [名前=agent] [種類=spaced,conc]
+# 使い方: [SPACED=5] [COUNT_LOCKLESS=1] bench/launch_burst.sh [回数=5] [比べる版=origin/main] [名前=agent] [種類=spaced,conc]
+#   COUNT_LOCKLESS=1 では、ロックを約5秒待っても取れずにロック無しで進んだ cam の数を回ごとに数える（行の後ろの lockless=）。
+#   PATH の先頭に置いた mkdir の包みが、cam ごとの ~/.cam/.sync.lock の mkdir の結果を残し、一度も通らなかった cam を数える。
+#   包みの起動の分だけ時間が延びるので、時間を比べる回とは分けて走らせる。
 #   出力: 1行に「種類 old|new 1つ目 2つ目 ...」（起動を始めてから claude が呼ばれるまでのミリ秒）。spaced は起動を始めた順、
 #   conc は同時に始めた4つがロックを取る順が回ごとに変わるので、短い順に並べる。
 #   最後に種類・版・何番目ごとの中央値と範囲。回ごとに、裏の cam が終わった後の全部の .claude.json と共通の値の控えを、
@@ -16,7 +19,7 @@
 #   2つの版で中身が違う回、2つ目以降のどれかで new の中央値が old の中央値を超えたとき
 set -u
 N="${1:-5}" REF="${2:-origin/main}" NAME="${3:-agent}" KINDS="${4:-spaced,conc}"
-SPACED="${SPACED:-5}"
+SPACED="${SPACED:-5}" COUNT_LOCKLESS="${COUNT_LOCKLESS:-0}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$HOME"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -46,6 +49,18 @@ for v in old new; do
     grep -q "$tmp/home_$v/.cam/bin/cam\" sync" "$tmp/home_$v/.cam/bin/$NAME" 2>/dev/null \
         || { echo "中断: $v の起動用コマンド $NAME が一時 HOME の cam を呼んでいない" >&2; exit 2; }
 done
+LPATH="$PATH"
+if [[ $COUNT_LOCKLESS == 1 ]]; then
+    mkdir -p "$tmp/lockbin"
+    cat >"$tmp/lockbin/mkdir" <<EOF
+#!/bin/sh
+/bin/mkdir "\$@"; rc=\$?
+case "\$*" in *"/.cam/.sync.lock") echo "\$PPID \$rc" >>"$tmp/lockmk.log" ;; esac
+exit \$rc
+EOF
+    chmod +x "$tmp/lockbin/mkdir"
+    LPATH="$tmp/lockbin:$PATH"
+fi
 . "$REPO/bench/stats.sh"
 median() { sort -n | awk '{a[NR] = $1} END {print (NR % 2) ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'; }
 wait_bg() {  # wait_bg <HOME>。裏の cam（コマンドの行に一時 HOME の cam のパスを含むプロセス）が終わるまで。60秒で 1
@@ -69,12 +84,12 @@ same_files() {  # 2つの版が書いたファイルの中身が同じか。一�
 launch_one() {
     mkdir -p "$2"
     now >"$tmp/start.$3"
-    (cd "$2" && HOME="$1" LAUNCH_ID="$3" "$1/.cam/bin/$NAME" >/dev/null 2>"$tmp/err.$3") || echo "ERR(終了コード)" >>"$tmp/err.$3"
+    (cd "$2" && HOME="$1" LAUNCH_ID="$3" PATH="$LPATH" "$1/.cam/bin/$NAME" >/dev/null 2>"$tmp/err.$3") || echo "ERR(終了コード)" >>"$tmp/err.$3"
 }
 # burst <種類> old|new <回>
 burst() {
     local kind="$1" h="$tmp/home_$2" k="$3" n i line="" err="" c
-    : >"$tmp/claude.log"; rm -f "$tmp"/start.* "$tmp"/err.*
+    : >"$tmp/claude.log" >"$tmp/lockmk.log"; rm -f "$tmp"/start.* "$tmp"/err.*
     if [[ $kind == spaced ]]; then n=$SPACED; else n=4; fi
     local -a pids=()
     for ((i = 1; i <= n; i++)); do
@@ -90,6 +105,9 @@ burst() {
     done
     [[ $(wc -l <"$tmp/claude.log" | tr -d ' ') == "$n" ]] || err="$err ERR(claude が $(wc -l <"$tmp/claude.log" | tr -d ' ')回呼ばれた)"
     [[ $kind == conc && -z "$err" ]] && line=" $(tr ' ' '\n' <<<"${line# }" | sort -n | paste -sd' ' -)"
+    if [[ $COUNT_LOCKLESS == 1 ]]; then
+        line="$line lockless=$(awk '{if ($2 == 0) ok[$1] = 1; seen[$1] = 1} END {n = 0; for (p in seen) if (!(p in ok)) n++; print n}' "$tmp/lockmk.log")"
+    fi
     echo "$kind $2$line$err"
 }
 # 空走り。起動用コマンドを今の形に作り直し、共通の値の控えなどを書き終える
@@ -110,6 +128,11 @@ for ((r = 1; r <= N; r++)); do
 done | tee "$tmp/out"
 for kind in ${KINDS//,/ }; do
     if [[ $kind == spaced ]]; then n=$SPACED; else n=4; fi
+    if [[ $COUNT_LOCKLESS == 1 ]]; then
+        for v in old new; do
+            echo "$kind $v ロック無しで進んだ cam: $(awk -v k="$kind" -v v="$v" '$1 == k && $2 == v {for (i = 3; i <= NF; i++) if ($i ~ /^lockless=/) {sub("lockless=", "", $i); t += $i}} END {print t + 0}' "$tmp/out")回"
+        done
+    fi
     for ((i = 1; i <= n; i++)); do
         for v in old new; do
             echo "$kind $v ${i}つ目: $(awk -v k="$kind" -v v="$v" -v c=$((i + 2)) '$1 == k && $2 == v && $c ~ /^[0-9]+$/ {print $c}' "$tmp/out" | med_range)"
