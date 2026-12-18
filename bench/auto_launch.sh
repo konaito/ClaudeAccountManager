@@ -4,8 +4,9 @@
 # setup-token の読み出しを済ませて claude を呼ぶまでを、通しで測る。claude は呼ばれた時刻を書いて終わるだけの偽物にする。
 # 一時 HOME は本物の写しで、全コマンドが setup-token（#95）、使用率は statusline の控えから読む形にする
 # （bench/fake_home.sh、bench/setup_token_home.sh）。本物の HOME と Keychain には書かない・読まない。
-# HOME は1つで、測るたびに $H/.cam/bin/cam のリンクを測る版に張り替える。2つの版の起動用コマンドの文面が違うと
-# upgrade_launchers が作り直し合うので、空走りの後に何か言った版があれば止める（launch_prefix.sh と同じ）。
+# 一時 HOME は版ごとに1つずつ作る（#101 段2 で起動用コマンドの文面が変わり、1つの HOME では2つの版が作り直し合うため）。
+# 本物の .claude.json は動いているセッションが書き換えるので、new の HOME の .claude.json は old の写しにそろえる。
+# 空走りの後に何か書いた版があれば止める。段2の版は起動用コマンドの作り直しを裏で書くので、ログ（~/.cam/sync-bg.log）も見る。
 # 使い方: bench/auto_launch.sh [回数=7] [比べる版=origin/main] [種類=auto,conc4]
 #   auto   cam auto を1つ起動して、claude が呼ばれるまで
 #   conc4  cam auto を4つ同時に起動して、1つ目から4つ目の claude が呼ばれるまで（Specter の子を続けて立てるとき）
@@ -20,7 +21,6 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$HOME"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 tmp=$(cd "$tmp" && pwd -P)
-H="$tmp/home"
 
 git -C "$REPO" show "$REF:cam" >"$tmp/cam_old" || exit 2
 chmod +x "$tmp/cam_old"
@@ -28,8 +28,11 @@ NEW="$REPO/cam" OLD="$tmp/cam_old"
 
 . "$REPO/bench/fake_home.sh"
 . "$REPO/bench/setup_token_home.sh"
-make_fake_home "$NEW"
-add_setup_token_shape
+H="$tmp/home_old"; make_fake_home "$OLD"; add_setup_token_shape
+H="$tmp/home_new"; make_fake_home "$NEW"; add_setup_token_shape
+for f in .claude.json .cam/profiles/*/.claude.json .cam/mcp-distributed.json; do
+    for g in "$tmp/home_old"/$f; do [[ -f "$g" ]] && cp -p "$g" "$tmp/home_new/${g#"$tmp/home_old/"}"; done
+done
 
 LOG="$tmp/claude.log"
 cat >"$tmp/fakebin/claude" <<EOF
@@ -42,18 +45,20 @@ export PATH="$tmp/fakebin:$PATH"
 for c in claude security; do
     [[ "$(command -v $c)" == "$tmp/fakebin/$c" ]] || { echo "中断: 偽の $c が PATH の先頭にない" >&2; exit 2; }
 done
-grep -q "$H/.cam/bin/cam\" sync" "$H/.cam/bin/agent" 2>/dev/null \
-    || { echo "中断: 起動用コマンドが一時 HOME の cam を呼んでいない" >&2; exit 2; }
+for v in old new; do
+    grep -q "$tmp/home_$v/.cam/bin/cam\" sync" "$tmp/home_$v/.cam/bin/agent" 2>/dev/null \
+        || { echo "中断: $v の起動用コマンドが一時 HOME の cam を呼んでいない" >&2; exit 2; }
+done
 # 作業フォルダは測る間ずっと同じにする（信頼の書き込みと、作業フォルダの .claude/settings*.json が効くため）
 mkdir -p "$tmp/work"
 cd "$tmp/work" || exit 2
 
 . "$REPO/bench/stats.sh"
-use() { ln -sfn "$1" "$H/.cam/bin/cam"; }
+home_of() { if [[ "$1" == "$OLD" ]]; then echo "$tmp/home_old"; else echo "$tmp/home_new"; fi; }
 # run <cam> <種類>。失敗したときは後ろに ERR を付ける
 run() {
-    local s e err="" n best first last i
-    use "$1"
+    local s e err="" n best first last i H
+    H=$(home_of "$1")
     : >"$LOG"
     case "$2" in
         auto)
@@ -84,9 +89,12 @@ IFS=, read -r -a kinds <<<"$KINDS"
 for v in "$OLD" "$NEW" "$OLD" "$NEW"; do run "$v" auto >/dev/null; done
 for v in old new; do
     [[ $v == old ]] && c="$OLD" || c="$NEW"
+    log="$(home_of "$c")/.cam/sync-bg.log"
+    before=$(cat "$log" 2>/dev/null)
     run "$c" auto >/dev/null
-    if grep -q -e 作り直しました -e 取り込みました -e 書きました "$tmp/err"; then
-        echo "中断: 空走りの後も $v が書いた:" >&2; cat "$tmp/err" >&2; exit 2
+    sleep 1
+    if grep -q -e 作り直しました -e 取り込みました -e 書きました "$tmp/err" || [[ "$(cat "$log" 2>/dev/null)" != "$before" ]]; then
+        echo "中断: 空走りの後も $v が書いた:" >&2; cat "$tmp/err" >&2; diff <(echo "$before") "$log" >&2; exit 2
     fi
 done
 for ((i = 0; i < N; i++)); do

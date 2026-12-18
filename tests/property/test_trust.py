@@ -3,6 +3,10 @@
 起動用コマンド（~/.cam/bin/<名前>）は、試験する cam に cam add で作らせる（中身を手で書かない）。
 ~/.cam/bin/cam は試験する cam へのリンクにする。claude は sandbox の偽物で、起動された瞬間の
 全 .claude.json を $SB/snap に写す（「claude が起動する前に」を見るため）。
+#101 段2 から、プロファイルの起動用コマンドは、起動するプロファイルの .claude.json を書いた時点で claude を起動し、
+~/.claude.json とほかのプロファイルは cam が裏で書いてロックを手放す（docs/invariants.md の S1・S4・S7 の (a)・(b)）。
+そこで起動するプロファイルは起動の瞬間の写しで、ほかは裏の同期が終わった後の中身で見る。--default のコマンド
+（cam trust は全部を書いてから claude を起動する）は、今までどおり全部を起動の瞬間の写しで見る。
 git リポジトリは .git のフォルダかファイルを置くだけにする（cam はその有無しか見ない）。
 """
 
@@ -10,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from hypothesis import example, given, note
@@ -53,20 +58,65 @@ def setup_launchers(sb: Sandbox, profiles: list[str]) -> None:
     (sb.root / "claude-hook").write_text(CLAUDE_HOOK)
 
 
+def alive(pid: str | None) -> bool:
+    if not pid or not pid.isdigit():
+        return False
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def wait_sync_bg(sb: Sandbox, timeout: float = 60) -> dict[str, str]:
+    """裏の同期が終わるまで待ち、状態ファイル（~/.cam/sync-bg.state）の中身を返す（無ければ空）。
+    終わったとみなすのは、生きている cam がロックを持っておらず、状態ファイルが「running で pid のプロセスが生きている」でないとき"""
+    lock = sb.cam_home / ".sync.lock"
+    state = sb.cam_home / "sync-bg.state"
+    deadline = time.monotonic() + timeout
+    while True:
+        pidf = lock / "pid"
+        held = lock.is_dir() and (not pidf.exists() or alive(pidf.read_text().strip()))
+        st: dict[str, str] = {}
+        if state.exists():
+            for line in state.read_text().splitlines():
+                k, _, v = line.partition("=")
+                st[k] = v
+        if not held and not (st.get("status") == "running" and alive(st.get("pid"))):
+            return st
+        assert time.monotonic() < deadline, f"裏の同期が {timeout:.0f}秒で終わらない（状態: {st}）"
+        time.sleep(0.05)
+
+
+def read_json_or_empty(f: Path) -> dict:
+    try:
+        v = json.loads(f.read_text())
+    except (OSError, json.JSONDecodeError):
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
 def launch(sb: Sandbox, name: str, cwd: Path) -> dict[str, dict]:
-    """起動用コマンドを cwd で走らせ、claude が起動した瞬間の .claude.json を {パス: 中身} で返す"""
+    """起動用コマンドを cwd で走らせ、.claude.json を {パス: 中身} で返す。
+    起動するプロファイルの .claude.json（--default のコマンドでは全部）は claude が起動した瞬間の写し、
+    ほかは裏の同期が成功で終わった後の中身"""
     p = sb.run("--resume", "x", program=sb.cam_home / "bin" / name, cwd=cwd)
     note(f"{name} in {cwd}: exit={p.returncode}\nstdout={p.stdout}\nstderr={p.stderr}")
     snap = sb.root / "snap"
     assert (snap / "cwd").exists(), f"claude が起動されなかった: {p.stderr}"
+    st = wait_sync_bg(sb)
+    note(f"裏の同期の状態: {st}")
+    assert st.get("status", "ok") == "ok" and st.get("failures", "0") == "0", f"裏の同期が成功で終わっていない: {st}"
+    self_pj = None if name == DEFAULT else str(sb.cam_home / "profiles" / name / ".claude.json")
     out = {}
     for line in (snap / "index").read_text().splitlines() if (snap / "index").exists() else []:
         i, f = line.split(" ", 1)
-        try:
-            v = json.loads((snap / f"{i}.json").read_text())
-        except json.JSONDecodeError:
-            v = {}
-        out[f] = v if isinstance(v, dict) else {}
+        if self_pj is None or f == self_pj:
+            out[f] = read_json_or_empty(snap / f"{i}.json")
+        else:
+            out[f] = read_json_or_empty(Path(f))
     return out
 
 

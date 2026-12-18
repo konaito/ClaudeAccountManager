@@ -23,6 +23,14 @@ SHARE_LEDGER="$CAM_HOME/shared-config.json"
 # cam が settings.json の model に書いた既定のモデル（issue #45）。本人が選んだモデルと見分けるために控える
 MODEL_PIN="$CAM_HOME/model-pin"
 BIN="$CAM_HOME/bin"
+# 起動用コマンドの裏の同期（cam sync <名前> --trust --bg、issue #101）。claude の画面を崩さないよう、知らせた後の出力はログへ出し、
+# 黙って失敗し続けないよう、終わり方と続けて失敗した回数を状態ファイルに残す
+SYNC_BG_LOG="$CAM_HOME/sync-bg.log"
+SYNC_BG_STATE="$CAM_HOME/sync-bg.state"
+SYNC_BG_LOG_MAX=262144
+SYNC_BG_LOG_KEEP=65536
+# 0 は裏にしない、1 は知らせる前、2 は知らせた後
+SYNC_BG=0 SYNC_BG_NAME=""
 # issue #95。Claude Code の資格情報の項目（Claude Code-credentials*）は本体が書き換えるので、トークンは cam 専用の項目に置く
 SETUP_TOKEN_DIR="$CAM_HOME/setup-token"
 SETUP_TOKEN_SERVICE="cam-setup-token"
@@ -118,7 +126,11 @@ EST_WEEK=0.02
 # これより前に取った控えは、5時間枠がまるごと入れ替わっているかもしれないので使わない（issue #14）。
 STALE_SECONDS=18000
 
-die() { echo "cam: $*" >&2; exit 1; }
+die() {
+    echo "cam: $*" >&2
+    if [[ $SYNC_BG == 2 ]]; then sync_bg_state failed "$*"; fi
+    exit 1
+}
 
 valid_name() {
     [[ "$1" =~ ^[a-z][a-z0-9_-]*$ ]] || die "名前は英小文字で始まる英数字・-・_ にしてください: $1"
@@ -571,12 +583,13 @@ sync_plan_v() {
 # sync_plan の結果どおりに書く。何も変わっていなければ、どのファイルも書かない。
 # 書き換えが要るファイルは、書く直前に読み直して作る（sync_claude_json）。
 apply_sync_plan() {
-    local self="$1" got="$2" plan="$3" add keys mcp trusted c sl model pj cur_keys n=0
+    local self="$1" got="$2" plan="$3" add keys mcp trusted c sl model pj cur_keys n=0 adopted=0
     local -a need=()
     { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; IFS= read -r c; IFS= read -r sl; IFS= read -r model; } <<<"$plan"
     if [[ $got == 1 && -f "$MASTER_JSON" ]]; then
         if [[ "$add" != '{}' ]]; then
             if adopt_write_master "$add"; then
+                adopted=1
                 # 取り込んだ後の大元を読み直してから、配るものを決める
                 if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)" "$self/.claude.json"; then
                     trust_separately
@@ -610,6 +623,19 @@ apply_sync_plan() {
     for pj in ${need[@]+"${need[@]}"}; do
         [[ "${pj%/*}" == "$self" ]] && sync_claude_json "$self" "$mcp" "$trusted" "$c"
     done
+    # settings.json の model も起動する claude が読むので、知らせる前に書く。既定のモデルを変えた直後の1回が前のモデルで起動すると気づきにくい
+    if [[ $SYNC_BG == 1 ]]; then
+        [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
+        model=""
+        # 残りが無ければ知らせず、このまま終わる（パイプが閉じて claude が起動する）。書くものの無い起動で裏の cam とログを増やさない。
+        # MCP を大元に取り込んだ回は、前の版と同じく全部を書いてから claude を起動する（まれな回なので、待ちは増やしてよいと決めた）
+        local rest=0
+        [[ $got == 1 && -n "$sl" && $SYNC_SHARE_SKIPPED == 0 ]] && rest=1
+        for pj in ${need[@]+"${need[@]}"}; do
+            [[ "${pj%/*}" != "$self" ]] && rest=1
+        done
+        if [[ $rest == 1 && $adopted == 0 ]]; then sync_bg_ready; fi
+    fi
     for pj in ${need[@]+"${need[@]}"}; do
         [[ "${pj%/*}" != "$self" && "$pj" != "$MASTER_JSON" ]] && sync_claude_json "${pj%/*}" "$mcp" "$trusted" "$c"
     done
@@ -951,6 +977,7 @@ cmd_sync() {
     [[ -n "$name" ]] || die "使い方: cam sync <名前> [--trust]"
     TRUST_KEY="" TRUST_RANGE=""
     if [[ "${2:-}" == --trust ]]; then
+        if [[ "${3:-}" == --bg && -p /dev/stdout ]]; then sync_bg_start "$name"; fi
         trust_range_v || true
         # 同期が信頼を書く前に止まっても（プロファイルが無い、リンクを張れない）、前の版の起動用コマンドの cam trust と
         # 同じく信頼は書く。計画どおりに書き終えたら apply_sync_plan が TRUST_KEY を空にするので、そのあとは何もしない
@@ -959,6 +986,93 @@ cmd_sync() {
     sync_profile "$name"
     trust_separately
     trap - EXIT
+    if [[ $SYNC_BG == 2 ]]; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') pid $$: 書き終えた"
+        sync_bg_state ok
+    fi
+    return 0
+}
+
+# ---- 起動用コマンドの裏の同期（issue #101） ----
+# 起動用コマンドは cam sync <名前> --trust --bg を、標準出力を読むパイプにつないで裏で起動し、1行を読んだら claude を exec する。
+# cam は前の版と同じ1回の計画でロックを持ったまま書き、起動するプロファイルの .claude.json と settings.json の model を書いたところで
+# その1行を書いて、端末から離れて残りを書く。ロックは前と同じく全部を書き終えるまで持ち、ロックのコードは変えていない。
+# 1行を書かずに終わったとき（書くものが無い、取り込みや読めないファイルで前のとおり全部を先に書いた、途中で止まった）は、
+# パイプが閉じるので、起動用コマンドは前と同じく claude を exec する。
+sync_bg_start() {
+    SYNC_BG=1 SYNC_BG_NAME="$1"
+    exec 9>&1 1>&2
+    sync_bg_state_read
+    if sync_bg_prev_failed && [[ "$SBG_NOTIFIED" != 1 ]]; then
+        echo "cam: 前回の裏の同期が失敗しました（~/.cam/sync-bg.log）" >&2
+        { printf 'notified=1\n' >>"$SYNC_BG_STATE"; } 2>/dev/null || true
+    fi
+}
+
+# 知らせた後は端末の fd を持たない。HUP（端末を閉じた）や、claude の画面で押したキーの合図では止まらない。TERM では止まり、ロックを手放す
+sync_bg_ready() {
+    local size
+    [[ $SYNC_BG == 1 ]] || return 0
+    SYNC_BG=2
+    sync_bg_state running
+    trap '' INT QUIT TSTP TTIN TTOU HUP PIPE
+    { printf 'ready\n' >&9; } 2>/dev/null || true
+    trap - PIPE
+    exec 9>&- </dev/null >/dev/null 2>&1
+    size=$(stat -f %z "$SYNC_BG_LOG" 2>/dev/null) || size=0
+    if [[ "$size" =~ ^[0-9]+$ && $size -gt $SYNC_BG_LOG_MAX ]]; then
+        { tail -c "$SYNC_BG_LOG_KEEP" "$SYNC_BG_LOG" >"$SYNC_BG_LOG.$$" && mv -f "$SYNC_BG_LOG.$$" "$SYNC_BG_LOG"; } 2>/dev/null \
+            || rm -f "$SYNC_BG_LOG.$$"
+    fi
+    if { : >>"$SYNC_BG_LOG"; } 2>/dev/null; then exec >>"$SYNC_BG_LOG" 2>&1; fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') pid $$: cam sync $SYNC_BG_NAME の残りを裏で書く"
+}
+
+# 状態ファイル（key=value の行）を SBG_* に読む。無い・読めないときは空
+SBG_STATUS="" SBG_PID="" SBG_FAILURES=0 SBG_ERROR="" SBG_ERROR_AT="" SBG_NOTIFIED=""
+sync_bg_state_read() {
+    local k v
+    SBG_STATUS="" SBG_PID="" SBG_FAILURES=0 SBG_ERROR="" SBG_ERROR_AT="" SBG_NOTIFIED=""
+    [[ -f "$SYNC_BG_STATE" ]] || return 0
+    while IFS='=' read -r k v; do
+        case "$k" in
+            status) SBG_STATUS="$v" ;;
+            pid) SBG_PID="$v" ;;
+            failures) if [[ "$v" =~ ^[0-9]+$ ]]; then SBG_FAILURES="$v"; fi ;;
+            last_error) SBG_ERROR="$v" ;;
+            last_error_at) SBG_ERROR_AT="$v" ;;
+            notified) SBG_NOTIFIED="$v" ;;
+        esac
+    done <"$SYNC_BG_STATE" 2>/dev/null || true
+    return 0
+}
+
+# 前回の裏の同期が失敗で終わったか。failed のときと、running のまま pid のプロセスがもう無い（途中で止まった）とき
+sync_bg_prev_failed() {
+    [[ "$SBG_STATUS" == failed ]] && return 0
+    [[ "$SBG_STATUS" == running && "$SBG_PID" =~ ^[0-9]+$ && "$SBG_PID" != "$$" ]] || return 1
+    ! kill -0 "$SBG_PID" 2>/dev/null
+}
+
+# sync_bg_state <running|ok|failed> [<エラーの文>]。failures は続けて失敗した回数で、ok で 0 に戻す。
+# 裏の同期が2つ同時に走ると（片方がロック無し）、後から書いたほうの状態だけが残る
+sync_bg_state() {
+    local st="$1" err="${2:-}" n tmp="$SYNC_BG_STATE.$$"
+    sync_bg_state_read
+    n=$SBG_FAILURES
+    case "$st" in
+        running)
+            if [[ "$SBG_STATUS" == running ]] && sync_bg_prev_failed; then
+                n=$((n + 1))
+                SBG_ERROR="裏の同期が途中で止まりました（pid ${SBG_PID}）" SBG_ERROR_AT=$(date '+%Y-%m-%d %H:%M:%S')
+            fi ;;
+        ok) n=0 ;;
+        failed)
+            n=$((n + 1))
+            SBG_ERROR="${err//$'\n'/ }" SBG_ERROR_AT=$(date '+%Y-%m-%d %H:%M:%S') ;;
+    esac
+    { printf 'status=%s\npid=%s\nfailures=%s\nlast_error=%s\nlast_error_at=%s\n' "$st" "$$" "$n" "$SBG_ERROR" "$SBG_ERROR_AT" >"$tmp" \
+        && mv -f "$tmp" "$SYNC_BG_STATE"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
 
 # 1つのファイルで、フォルダを信頼済みにする。読んでから置き換えるまでの間に書き換わっていたら、読み直してやり直す（issue #56）
@@ -991,7 +1105,7 @@ launcher_text_v() {
         # トークンは cam のサブコマンドで受け取らない。古い cam は知らない引数に help を出して 0 で終わり、help がトークンとして渡る
         printf -v LAUNCHER_TEXT '%s\n' '#!/bin/bash' \
             "# cam: $name は ~/.cam/profiles/$name で起動する" \
-            "\"$BIN/cam\" sync \"$name\" --trust || true" \
+            "IFS= read -r _ < <(\"$BIN/cam\" sync \"$name\" --trust --bg &) || true" \
             "$LAUNCHER_UNSET" \
             "if [[ -f \"$SETUP_TOKEN_DIR/$name\" ]]; then" \
             "    t=\$(security find-generic-password -s $SETUP_TOKEN_SERVICE -a \"$name\" -w 2>/dev/null) || t=\"\"" \

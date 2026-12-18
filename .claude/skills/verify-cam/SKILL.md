@@ -65,6 +65,8 @@ cam auto が新しいセッションに `--session-id` と `--name` を足すよ
 
 #95 で起動用コマンドの形を変えた（継いだ `CLAUDE_CODE_OAUTH_TOKEN` などを外す行と、setup-token のトークンを Keychain から読む行を足した）。#95 より前の版と比べると、`prefix_upgrade` の `cam sync` を走らせる4組は、走った後の偽の HOME（`.home`）の起動用コマンドの sha1 が違う。ほかの prefix_* のシーンの起動用コマンドは cam の形でない偽物なので、差は出ない。`--json` を含む組は、各コマンドに `auth` と `token_expires_at` が増えるだけで、`jq -c 'del(.accounts[]?.auth, .accounts[]?.token_expires_at)'` で読むと同じになる（2026-12-17 に mixed、prefix_upgrade、prefix_first の23組で確かめた）。`setup_token` のシーンは前の版と出力が違うのが正しいので、突き合わせの既定のシーンに入れていない。
 
+#101 段2 で起動用コマンドの形を変えた（`cam sync <名前> --trust --bg` を裏で起動し、1行を読んだら claude を exec する）。#101 段2 より前の版と比べると、`prefix_upgrade` の `cam sync` を走らせる4組は、走った後の偽の HOME（`.home`）の起動用コマンド（`.cam/bin/bb`）の sha1 だけが違う。突き合わせは `cam sync` を `--bg` 無しで直接走らせるので、`~/.cam/sync-bg.log` と `~/.cam/sync-bg.state` は作られず、ほかの56組は同じになる（2026-12-19 に prefix_* の12シーンの60組で確かめた）。裏で書く形は `tests/sync_bg_test.sh` で見る。
+
 #92 で`~/.claude`に先に作るフォルダに`themes`と`output-styles`を足したので、#92 より前の版と比べると、`cam sync`を走らせる組は、走った後の偽の HOME のファイルの一覧（`.home`）に、プロファイルのこの2つのリンクが増える。
 
 コマンドの行に「 ; 」があると、同じ偽の HOME で順に走らせ、出力をつなげて比べる（終了コードは1行に1つ）。「 + 」でつないだものは1回の起動の前段として続けて走らせ、終了コードを1つにまとめる。「環境変数|前の版の引数|作業ツリーの引数」の行は、版ごとに別の引数で走らせる（#84 で起動用コマンドの前段の呼び方が変わったため）。

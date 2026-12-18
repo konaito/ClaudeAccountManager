@@ -154,9 +154,28 @@ register() {  # register <名前> <トークン> [cam token の引数...] : 標�
     local name="$1" tok="$2"; shift 2
     printf '%s\n' "$tok" | "$CAM" token "$name" "$@" >"$tmp/out" 2>&1
 }
+# 起動用コマンドの裏の同期（cam sync <名前> --trust --bg、issue #101）が終わるまで待つ。ロックを持つ cam がいなくなり、
+# 裏の状態ファイル（~/.cam/sync-bg.state）が「running で pid のプロセスが生きている」でなくなるまで。30秒で打ち切る
+wait_sync_bg() {
+    local i p st sp
+    for ((i = 0; i < 600; i++)); do
+        p=$(cat "$HOME/.cam/.sync.lock/pid" 2>/dev/null)
+        st=$(sed -n 's/^status=//p' "$HOME/.cam/sync-bg.state" 2>/dev/null)
+        sp=$(sed -n 's/^pid=//p' "$HOME/.cam/sync-bg.state" 2>/dev/null)
+        if ! { [[ -d "$HOME/.cam/.sync.lock" ]] && { [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null; }; } \
+            && ! { [[ "$st" == running ]] && kill -0 "$sp" 2>/dev/null; }; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "裏の同期が30秒で終わらない" >&2
+    return 1
+}
 launch() {  # launch <名前> [環境変数=値 ...] : 一時 HOME の起動用コマンドを、継いだ変数を付けて呼ぶ。終了コードを返す
-    local name="$1"; shift
-    (cd "$tmp/work" && env "$@" "$B/$name" --resume x) >"$tmp/out" 2>&1
+    local name="$1" rc; shift
+    (cd "$tmp/work" && env "$@" "$B/$name" --resume x) >"$tmp/out" 2>&1; rc=$?
+    wait_sync_bg
+    return $rc
 }
 
 # 1. 標準入力から登録する。Keychain の cam 専用の項目に書き、引数には載せない

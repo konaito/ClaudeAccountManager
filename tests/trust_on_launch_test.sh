@@ -47,10 +47,28 @@ check() {  # check <説明> <jq の式> <ファイル> <期待値>
 ok() { echo "ok   $1"; }
 ng() { echo "FAIL $1"; fail=1; }
 trusted() { printf '.projects[%s].hasTrustDialogAccepted' "$(jq -Rn --arg p "$1" '$p')"; }
+# 起動用コマンドの裏の同期（cam sync <名前> --trust --bg、issue #101）が終わるまで待つ。ロックを持つ cam がいなくなり、
+# 裏の状態ファイル（~/.cam/sync-bg.state）が「running で pid のプロセスが生きている」でなくなるまで。30秒で打ち切る
+wait_sync_bg() {
+    local i p st sp
+    for ((i = 0; i < 600; i++)); do
+        p=$(cat "$HOME/.cam/.sync.lock/pid" 2>/dev/null)
+        st=$(sed -n 's/^status=//p' "$HOME/.cam/sync-bg.state" 2>/dev/null)
+        sp=$(sed -n 's/^pid=//p' "$HOME/.cam/sync-bg.state" 2>/dev/null)
+        if ! { [[ -d "$HOME/.cam/.sync.lock" ]] && { [[ -z "$p" ]] || kill -0 "$p" 2>/dev/null; }; } \
+            && ! { [[ "$st" == running ]] && kill -0 "$sp" 2>/dev/null; }; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "裏の同期が30秒で終わらない" >&2
+    return 1
+}
 launch() {  # launch <フォルダ> <起動用コマンドの名前> [引数...]。一時 HOME の起動用コマンドを絶対パスで呼ぶ
     local dir="$1" name="$2"; shift 2
     rm -f "$tmp/launched"
     (cd "$dir" && "$B/$name" "$@") >"$tmp/out" 2>&1
+    wait_sync_bg
 }
 sums() { cksum "$HOME/.claude.json" "$P"/*/.claude.json 2>/dev/null; }
 
