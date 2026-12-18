@@ -583,12 +583,13 @@ sync_plan_v() {
 # sync_plan の結果どおりに書く。何も変わっていなければ、どのファイルも書かない。
 # 書き換えが要るファイルは、書く直前に読み直して作る（sync_claude_json）。
 apply_sync_plan() {
-    local self="$1" got="$2" plan="$3" add keys mcp trusted c sl model pj cur_keys n=0
+    local self="$1" got="$2" plan="$3" add keys mcp trusted c sl model pj cur_keys n=0 adopted=0
     local -a need=()
     { IFS= read -r add; IFS= read -r keys; IFS= read -r mcp; IFS= read -r trusted; IFS= read -r c; IFS= read -r sl; IFS= read -r model; } <<<"$plan"
     if [[ $got == 1 && -f "$MASTER_JSON" ]]; then
         if [[ "$add" != '{}' ]]; then
             if adopt_write_master "$add"; then
+                adopted=1
                 # 取り込んだ後の大元を読み直してから、配るものを決める
                 if ! sync_plan_v 0 "$got" "$([[ -f "$self/.claude.json" ]] && echo 0 || echo 1)" "$self/.claude.json"; then
                     trust_separately
@@ -626,13 +627,14 @@ apply_sync_plan() {
     if [[ $SYNC_BG == 1 ]]; then
         [[ $got == 1 && -n "$model" && "$model" != null ]] && apply_model_plan "$model"
         model=""
-        # 残りが無ければ知らせず、このまま終わる（パイプが閉じて claude が起動する）。書くものの無い起動で裏の cam とログを増やさない
+        # 残りが無ければ知らせず、このまま終わる（パイプが閉じて claude が起動する）。書くものの無い起動で裏の cam とログを増やさない。
+        # MCP を大元に取り込んだ回は、前の版と同じく全部を書いてから claude を起動する（まれな回なので、待ちは増やしてよいと決めた）
         local rest=0
         [[ $got == 1 && -n "$sl" && $SYNC_SHARE_SKIPPED == 0 ]] && rest=1
         for pj in ${need[@]+"${need[@]}"}; do
             [[ "${pj%/*}" != "$self" ]] && rest=1
         done
-        if [[ $rest == 1 ]]; then sync_bg_ready; fi
+        if [[ $rest == 1 && $adopted == 0 ]]; then sync_bg_ready; fi
     fi
     for pj in ${need[@]+"${need[@]}"}; do
         [[ "${pj%/*}" != "$self" && "$pj" != "$MASTER_JSON" ]] && sync_claude_json "${pj%/*}" "$mcp" "$trusted" "$c"
@@ -994,7 +996,7 @@ cmd_sync() {
 # ---- 起動用コマンドの裏の同期（issue #101） ----
 # 起動用コマンドは cam sync <名前> --trust --bg を、標準出力を読むパイプにつないで裏で起動し、1行を読んだら claude を exec する。
 # cam は前の版と同じ1回の計画でロックを持ったまま書き、起動するプロファイルの .claude.json と settings.json の model を書いたところで
-# その1行を書いて、端末から離れて残りを書く。ロックを持つ間は前と同じなので、続けて起動したときの待ちは前より長くならない。
+# その1行を書いて、端末から離れて残りを書く。ロックは前と同じく全部を書き終えるまで持ち、ロックのコードは変えていない。
 # 1行を書かずに終わったとき（書くものが無い、取り込みや読めないファイルで前のとおり全部を先に書いた、途中で止まった）は、
 # パイプが閉じるので、起動用コマンドは前と同じく claude を exec する。
 sync_bg_start() {

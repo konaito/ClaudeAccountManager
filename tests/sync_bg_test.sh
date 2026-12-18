@@ -208,6 +208,53 @@ check "6. cam sync が知らせの前に止まっても、終了コード 0 で 
 grep -q 'プロファイルがありません: p2' "$tmp/err" && ok "6. 止まった理由は端末に出る" || ng "6. 止まった理由が出ない（$(cat "$tmp/err")）"
 mv "$tmp/p2-away" "$P/p2"
 
+# ---- 8. 例外の3つは、前の版と同じく claude の起動より前に書く ----
+# MCP を大元に取り込む回と、読めないファイルがある回は、全部を書いてから claude を起動する。settings.json の model は知らせる前に書く。
+# 裏の cam は gate でほかのプロファイルの書き込みの手前に止める。止めている間に claude が見た値は、知らせる前に書いたもの
+cat >"$tmp/hook8" <<'EOF'
+{
+    echo "state=$(sed -n 's/^status=//p' "$HOME/.cam/sync-bg.state" 2>/dev/null | tail -1)"
+    echo "files=$([[ -e "$HOME/.cam/sync-bg.state" ]] && echo state)$([[ -e "$HOME/.cam/sync-bg.log" ]] && echo log)"
+    echo "master_n2=$(jq -c '.mcpServers | has("n2")' "$HOME/.claude.json" 2>/dev/null)"
+    echo "self_n2=$(jq -c '.mcpServers | has("n2")' "$HOME/.cam/profiles/p1/.claude.json" 2>/dev/null)"
+    echo "model=$(jq -r '.model // "none"' "$HOME/.claude/settings.json" 2>/dev/null)"
+} >>"$TEST_TMP/seen"
+if [[ -n "${GATE_DIR:-}" ]]; then : >"$GATE_DIR/go"; fi
+EOF
+launch8() {  # launch8 <フォルダ> <gate のディレクトリ>
+    mkdir -p "$2"; echo go >"$2/wait.A.chmod.1"
+    ( export GATE_DIR="$2" GATE_ID=A GATE_MATCH="$P/p2/.claude.json.cam." GATE_TIMEOUT=30 CLAUDE_HOOK="$tmp/hook8" PATH="$tmp/gatebin:$PATH"; launch "$1" p1 )
+}
+home h8a
+jq '.mcpServers = {"n2": {"type": "http", "url": "https://n2"}}' "$P/p2/.claude.json" >"$tmp/p2.json" && mv "$tmp/p2.json" "$P/p2/.claude.json"
+W8="$tmp/work8/a"
+launch8 "$W8" "$tmp/gate8a"; rc=$?
+check "8. 取り込み: 終了コード 0 で claude を呼ぶ" "$rc|$(seen_of config=)" "0|$P/p1"
+check "8. 取り込み: claude が呼ばれた時、大元と起動するプロファイルに取り込んだ MCP がある" "$(seen_of master_n2=)|$(seen_of self_n2=)" "true|true"
+check "8. 取り込み: claude が呼ばれた時、ほかのプロファイルと大元も信頼済み（全部を先に書く）" "$(seen_of 'trust .cam/profiles/p2/.claude.json ')|$(seen_of 'trust .claude.json ')" "true|true"
+check "8. 取り込み: 裏に回さないので、状態ファイルもログも作らない" "$(seen_of files=)|$([[ -e "$HOME/.cam/sync-bg.state" || -e "$HOME/.cam/sync-bg.log" ]] && echo made)" "|"
+
+home h8b
+printf '{\n' >"$P/p2/.claude.json"
+W8="$tmp/work8/b"
+launch8 "$W8" "$tmp/gate8b"; rc=$?
+check "8. 読めないファイル: 終了コード 0 で claude を呼ぶ" "$rc|$(seen_of config=)" "0|$P/p1"
+check "8. 読めないファイル: claude が呼ばれた時、起動するプロファイルと大元は信頼済み" "$(seen_of 'trust .cam/profiles/p1/.claude.json ')|$(seen_of 'trust .claude.json ')" "true|true"
+check "8. 読めないファイル: 裏に回さないので、状態ファイルもログも作らない" "$(seen_of files=)|$([[ -e "$HOME/.cam/sync-bg.state" || -e "$HOME/.cam/sync-bg.log" ]] && echo made)" "|"
+
+home h8c
+printf '{"permissions":{}}\n' >"$HOME/.claude/settings.json"
+mkdir -p "$HOME/.claude/cache/model-catalog"
+printf '%s\n' '{"document":{"surfaces":{"cc":{"model_selector_state":[{"id":"cc","selection_source":"global_default","model":"opus-x"}]}}}}' \
+    >"$HOME/.claude/cache/model-catalog/published-1.json"
+W8="$tmp/work8/c"
+launch8 "$W8" "$tmp/gate8c"; rc=$?
+check "8. model: claude が呼ばれた時、裏はまだ動いていて、ほかのプロファイルはまだ書いていない" "$rc|$(seen_of state=)|$(seen_of 'trust .cam/profiles/p2/.claude.json ')" "0|running|null"
+check "8. model: claude が呼ばれた時、settings.json に既定のモデルが書いてある" "$(seen_of model=)" opus-x
+grep -q 'settings.json の model が無いので、Claude Code の既定のモデル opus-x を書きました' "$tmp/err" && ok "8. model: 書いたことは claude の起動の前に端末に出る" || ng "8. model: 書いた文言が端末に出ない（$(cat "$tmp/err")）"
+wait_sync_bg
+check "8. model: 裏が終わると状態は ok" "$(state_of status)" ok
+
 # ---- 7. 前の版の cam は --bg を見ず、今までどおり全部を書いてから claude を exec する ----
 git -C "$ROOT" show "$OLD_REV:cam" >"$tmp/cam_old" 2>/dev/null || { echo "中断: $OLD_REV の cam を読めません" >&2; exit 2; }
 chmod +x "$tmp/cam_old"
