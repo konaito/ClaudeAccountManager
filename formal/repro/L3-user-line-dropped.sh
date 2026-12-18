@@ -14,11 +14,12 @@ B="$HOME/.cam/bin"; P="$HOME/.cam/profiles"
 mkdir -p "$B" "$P/p3" "$HOME/.claude"; ln -s "$CAM" "$B/cam"
 [[ "$B/cam" -ef "$CAM" ]] || { echo "中断: 偽 HOME の cam が試す cam を指していない"; exit 2; }
 # 今の形の起動用コマンド（cam の launcher_text_v と同じ文面。#84 で前段を cam sync <名前> --trust の1行にした。
-# #95 で継いだトークンの変数を外す行と、setup-token のトークンを Keychain から読む行を足した）
+# #95 で継いだトークンの変数を外す行と、setup-token のトークンを Keychain から読む行を足した。
+# #101 段2 で前段を、裏で起動した cam sync <名前> --trust --bg から1行を読む形にした）
 current() {
     printf '%s\n' '#!/bin/bash' \
         "# cam: p3 は ~/.cam/profiles/p3 で起動する" \
-        "\"$B/cam\" sync \"p3\" --trust || true" \
+        "IFS= read -r _ < <(\"$B/cam\" sync \"p3\" --trust --bg &) || true" \
         "unset CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_REFRESH_TOKEN" \
         "if [[ -f \"$HOME/.cam/setup-token/p3\" ]]; then" \
         "    t=\$(security find-generic-password -s cam-setup-token -a \"p3\" -w 2>/dev/null) || t=\"\"" \
