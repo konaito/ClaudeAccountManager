@@ -3,7 +3,7 @@
 # 1. 静的: cam の中の書き込み操作（mv、cp、tee、ln、rm、mkdir、chmod、リダイレクト）を関数ごとに全部挙げ、
 #    .claude.json に届きうるものが次の3つだけであることと、どれも replace_if_unchanged で書き、replace_if_unchanged が
 #    「同じフォルダに mktemp → chmod 600 → mv」の順であることを確かめる（#56 で3つの書き込みを replace_if_unchanged にまとめた）。
-#    sync_claude_json（replace_if_unchanged "$pj"）、trust_cwd（trust_write を通して replace_if_unchanged "$f"）、adopt_write_master（replace_if_unchanged "$MASTER_JSON"）。
+#    sync_claude_json（replace_if_unchanged "$pj"。#101 からは sync_claude_json_file を通しても書く）、trust_cwd（trust_write を通して replace_if_unchanged "$f"）、adopt_write_master（replace_if_unchanged "$MASTER_JSON"）。
 #    ほかの関数が .claude.json に届かない理由は RESULT.md の S15 の行と、下の表の「理由」に書いた。
 # 2. 動的: 権限 644 の .claude.json を置いて cam sync と cam trust を走らせ、書かれたファイルが 600 で、一時ファイルが残らないことを見る。
 #    case.sh（S15:<ファイル>）と trust.sh（S15-mode）も、全ケースで書かれたファイルの権限を見ている。
@@ -28,9 +28,10 @@ while IFS='|' read -r fn why; do
     printf '  %-28s %s\n' "$fn" "$why"
 done <<'EOF'
 sync_claude_json()|.claude.json を replace_if_unchanged で書く（下で確かめる）
+sync_claude_json_file()|sync_claude_json から呼ぶ。一時フォルダ（mktemp -d）の中の .claude.json の写しと jq の出力と、その rm -rf だけ。.claude.json は replace_if_unchanged で書く（下で確かめる。#101 で足した関数）
 trust_cwd()|.claude.json を trust_write から replace_if_unchanged で書く（下で確かめる）
 adopt_write_master()|~/.claude.json を replace_if_unchanged で書く（下で確かめる）
-replace_if_unchanged()|上の3つが渡したファイルを書く（下で順序を確かめる）
+replace_if_unchanged()|上の4つが渡したファイルを書く（下で順序を確かめる）
 sync_lock_clear_stale()|~/.cam/.sync.lock と ~/.cam/.sync.break の mkdir・rmdir と、ロックの中の pid の rm だけ
 sync_lock_release()|~/.cam/.sync.lock を ~/.cam/.sync.lock.rel.<pid> へ mv し、その rm -rf だけ（#77）
 adopt()|プロファイルの <名前> を移す。<名前> は sync_profile が PER_ACCOUNT（.claude.json を含む）を飛ばした ~/.claude の名前だけ
@@ -89,6 +90,7 @@ calls() {  # calls <関数> <replace_if_unchanged に渡すファイルの変数
     if grep -qF "replace_if_unchanged \"$2\"" <<<"$body"; then ok "$1: replace_if_unchanged \"$2\" で書く"; else ng "$1: replace_if_unchanged \"$2\" を呼んでいない"; fi
 }
 calls sync_claude_json '$pj'
+calls sync_claude_json_file '$pj'
 calls trust_write '$f'
 body=$(awk -v f="trust_cwd() {" '$0 == f {p=1} p {print} p && /^}/ {exit}' "$CAM")
 grep -qF 'trust_write "$f" "$key"' <<<"$body" && ok "trust_cwd: trust_write \"\$f\" で書く" || ng "trust_cwd: trust_write を呼んでいない"

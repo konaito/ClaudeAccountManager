@@ -91,4 +91,5 @@ cam auto が新しいセッションに `--session-id` と `--name` を足すよ
 - 速さを測るのは `bench/usage_local.sh`（usage、usage --json、auto）と `bench/launch_prefix.sh`（起動用コマンドの前段）、`bench/floors.sh`（速くしても縮まない部分）。こちらは本物の `.claude.json` の写しで測る。試験や突き合わせと同時に走らせない
 - 2回続けて呼んだときの2回目の時間（60秒以内の控え）は `bench/usage_second.sh` で測る
 - 新しいセッションの `cam auto` が claude を呼ぶまでの通しの時間（起動用コマンドの前段を含む）と、`cam auto` を4つ同時に起動したときの1つ目と4つ目は `bench/auto_launch.sh` で測る。本物と同じく全コマンドを setup-token にし、使用率を statusline の控えの写しから読む一時 HOME で測る（`bench/setup_token_home.sh`、issue #101）
+- 起動用コマンドの前段（`cam sync <名前> --trust`）が全部の `.claude.json` を書く回の時間は `bench/sync_change.sh` で測る。新しいフォルダで起動した回（trust）、ほかのセッションが githubRepoPaths を変えた後の回（share）、書き込みの無い回（none）を前の版と交互に走らせ、2つの版の書いたファイルの中身が同じことも確かめる（issue #101）
 - 回帰テストは `tests/*.sh`（19本）。`for t in tests/*.sh; do bash "$t" || echo "FAIL $t"; done`

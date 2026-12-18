@@ -745,6 +745,44 @@ trusted_dirs() {
     done | jq -sc 'add // [] | unique'
 }
 
+# sync_claude_json が1つの値に当てる jq の関数。$m、$t、$c、$l、$tk、$tr、$had を引数で受け取る。
+# cam sync <名前> --trust（issue #84）では、前の版の起動用コマンドの cam trust と同じく、前からあるファイルで
+# 範囲のどこも信頼済みでなければ、先に書く先の信頼を足す。そのあと集めた信頼済みフォルダを当てるので、projects の並びも前の版と同じになる
+SYNC_JSON_DEFS='
+def sync_json:
+    ($l | try fromjson catch [] | if type == "array" then . else [] end) as $l
+    | (if $tk != "" and $had == 1 then (. as $o | [trust_add($tr; $tk)] | if length > 0 then .[0] else $o end) else . end)
+    | (if $m == null then .
+       else .mcpServers = ((.mcpServers // {} | if type == "object" then . else {} end
+           | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))) + $m) end)
+    | reduce $t[] as $p (.; projects_obj($p) | .projects[$p].hasTrustDialogAccepted = true)
+    | if $c == null then . else apply_share($c) end;'
+
+# あるファイルへの sync_claude_json の1回分を、jq 1回で済ませる（issue #101）。前の書き方は jq を3回起動し、中身を bash の
+# 文字列で読み書きして比べるので、大元（1MB を超える）では1ファイルに約1秒かかった。ほかのセッションが共通の値を変えた後や、
+# 新しいフォルダで起動したときは全部の .claude.json を書くので、起動用コマンドが数秒止まっていた。
+# 読んだときの中身は一時フォルダに cp した写しで持ち、jq はその写しを読む。jq の出力は、前の書き方で書く中身と同じ
+# （1つずつ整形した値）で、何も変わらないときは空。前の書き方は jq -c で読み直した値に当てていたが、jq -c で出して読み直しても値と
+# その書き出し方は変わらない。
+# sync_claude_json_file <ファイル> <MCP> <信頼済みフォルダ> <共通の値> <台帳>。戻り値は replace_if_unchanged と同じで、
+# 3 は写しを作れない・jq で読めない・当てられないとき。呼んだ側が前の書き方でやり直し、前と同じ文言と終了コードで止まる
+sync_claude_json_file() {
+    local pj="$1" work rc=0
+    work=$(mktemp -d 2>/dev/null) || return 3
+    if ! cp "$pj" "$work/snap" 2>/dev/null \
+        || ! jq -n --argjson m "$2" --argjson t "$3" --argjson c "$4" --arg l "$5" \
+            --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" --argjson had 1 "$TRUST_DEFS $SHARE_DEFS $SYNC_JSON_DEFS"'
+            [inputs] as $v | [$v[] | sync_json] as $n
+            | if ($n | map(tojson) | join("\n")) == ($v | map(tojson) | join("\n")) then empty else $n[] end' \
+            <"$work/snap" >"$work/new" 2>/dev/null; then
+        rm -rf "$work"
+        return 3
+    fi
+    [[ -s "$work/new" ]] && { replace_if_unchanged "$pj" 1 "" "" "$work/snap" "$work/new" || rc=$?; }
+    rm -rf "$work"
+    return $rc
+}
+
 # プロファイルの .claude.json に、~/.claude.json の mcpServers と、
 # どれかのアカウントで信頼したフォルダを写す。変わるときだけ書き換える。
 # 配る MCP と信頼済みフォルダを $2・$3 で渡されたときは、それを使う（sync_plan で求めたもの）。
@@ -772,27 +810,25 @@ sync_claude_json() {
         { ledger=$(<"$MCP_LEDGER") || ledger='[]'; } 2>/dev/null
     fi
     for ((try = 1; try <= 3; try++)); do
+        rc=3
         if [[ -f "$pj" ]]; then
             had=1
-            { raw=$(<"$pj") || raw=""; } 2>/dev/null
-            cur=$(jq -c . <<<"$raw" 2>/dev/null) || { echo "cam: $pj を読めないので MCP と信頼済みフォルダは同期しません" >&2; return 0; }
+            rc=0
+            sync_claude_json_file "$pj" "$mcp" "$trusted" "$share" "$ledger" || rc=$?
+            if [[ $rc == 3 ]]; then
+                { raw=$(<"$pj") || raw=""; } 2>/dev/null
+                cur=$(jq -c . <<<"$raw" 2>/dev/null) || { echo "cam: $pj を読めないので MCP と信頼済みフォルダは同期しません" >&2; return 0; }
+            fi
         else
             had=0 raw="" cur='{}'
         fi
-        # cam sync <名前> --trust（issue #84）では、前の版の起動用コマンドの cam trust と同じく、前からあるファイルで
-        # 範囲のどこも信頼済みでなければ、先に書く先の信頼を足す。そのあと集めた信頼済みフォルダを当てるので、projects の並びも前の版と同じになる
-        new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" \
-            --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" --argjson had "$had" "$TRUST_DEFS $SHARE_DEFS"'
-            ($l | try fromjson catch [] | if type == "array" then . else [] end) as $l
-            | (if $tk != "" and $had == 1 then (. as $o | [trust_add($tr; $tk)] | if length > 0 then .[0] else $o end) else . end)
-            | (if $m == null then .
-               else .mcpServers = ((.mcpServers // {} | if type == "object" then . else {} end
-                   | with_entries(select((.key as $k | $m | has($k) | not) and (.key as $k | $l | index($k) | not)))) + $m) end)
-            | reduce $t[] as $p (.; projects_obj($p) | .projects[$p].hasTrustDialogAccepted = true)
-            | if $c == null then . else apply_share($c) end' <<<"$cur")
-        [[ "$new" == "$cur" && $had == 1 ]] && return 0
-        rc=0
-        replace_if_unchanged "$pj" "$had" "$raw" "$(jq . <<<"$new")" || rc=$?
+        if [[ $rc == 3 ]]; then
+            new=$(jq -c --argjson m "$mcp" --argjson t "$trusted" --argjson c "$share" --arg l "$ledger" \
+                --arg tk "$TRUST_KEY" --arg tr "$TRUST_RANGE" --argjson had "$had" "$TRUST_DEFS $SHARE_DEFS $SYNC_JSON_DEFS"'sync_json' <<<"$cur")
+            [[ "$new" == "$cur" && $had == 1 ]] && return 0
+            rc=0
+            replace_if_unchanged "$pj" "$had" "$raw" "$(jq . <<<"$new")" || rc=$?
+        fi
         case $rc in
             0) return 0 ;;
             1)
@@ -810,23 +846,28 @@ sync_claude_json() {
 
 # 書き込みの重なり（issue #56）。Claude Code は cam のロックを使わずに .claude.json を書くので、cam が読んでから
 # 置き換えるまでの間に Claude Code が書いた値を、置き換えで消さないようにする。
-# replace_if_unchanged <ファイル> <読んだときにあったか（1/0）> <読んだときの中身> <書く中身>
+# replace_if_unchanged <ファイル> <読んだときにあったか（1/0）> <読んだときの中身> <書く中身> [<読んだときの写し> <書く中身のファイル>]
+# 写しとファイルを渡されたときは、中身を bash の文字列に通さない（issue #101。大元は1MBを超え、文字列の読み書きと比較が遅い）。
+# 写しとファイルの中身が cmp で同じなら同じとみなし、違うときだけ前と同じく $(<) の文字列で比べる
 # 書く中身を一時ファイル（<ファイル>.cam.XXXXXX）に書いて chmod 600 し、置き換える直前にファイルをもう一度読む。
 # 読んだときと同じ（無かったファイルはまだ無い）ときだけ mv で置き換えて 0 を返す。違えば一時ファイルを消して 1 を返す
 # （呼んだ側が読み直してやり直す）。一時ファイルを作れない、書けない、置き換えられないときは 2 を返す。
 # 確かめてから mv するまでの間（ミリ秒ほど）に書かれた値は、これでも消える。
 replace_if_unchanged() {
-    local f="$1" had="$2" before="$3" text="$4" tmp now=""
+    local f="$1" had="$2" before="$3" text="$4" snap="${5:-}" src="${6:-}" tmp now=""
     tmp=$(mktemp "$f.cam.XXXXXX") || return 2
-    if ! printf '%s\n' "$text" >"$tmp" || ! chmod 600 "$tmp"; then
+    if ! { if [[ -n "$src" ]]; then cat "$src"; else printf '%s\n' "$text"; fi; } >"$tmp" || ! chmod 600 "$tmp"; then
         rm -f "$tmp"
         return 2
     fi
     if [[ $had == 1 ]]; then
-        [[ -f "$f" ]] && { now=$(<"$f") || now=""; } 2>/dev/null
-        if [[ ! -f "$f" || "$now" != "$before" ]]; then
-            rm -f "$tmp"
-            return 1
+        if [[ -z "$snap" || ! -f "$f" ]] || ! cmp -s "$snap" "$f"; then
+            [[ -n "$snap" ]] && { before=$(<"$snap") || before=""; } 2>/dev/null
+            [[ -f "$f" ]] && { now=$(<"$f") || now=""; } 2>/dev/null
+            if [[ ! -f "$f" || "$now" != "$before" ]]; then
+                rm -f "$tmp"
+                return 1
+            fi
         fi
     elif [[ -e "$f" ]]; then
         rm -f "$tmp"
