@@ -111,4 +111,17 @@ check "失敗した cam: 終了コード 1 と cam の文" "$(cat "$tmp/rc") $(c
 env -u CAM_BIN "$BIN" --others >"$tmp/out" 2>"$tmp/err" </dev/null
 check "CAM_BIN なし: 断って終了コード 2、何も出さない" "$? $(wc -c <"$tmp/out" | tr -d ' ')" "2 0"
 
+# 7. 「今すぐ更新」の Claude 側: --fresh のときだけ、cam usage に CAM_USAGE_FRESH_SECONDS=0 を渡して60秒の控えを使わせない。
+#    画面が消えている（--refresh を付けない）読み取りで見る。偽の cam は引数と環境変数を残し、使用率の JSON を1件出す
+cat >"$tmp/cam-usage" <<EOF
+#!/bin/bash
+echo "\$*|\${CAM_USAGE_FRESH_SECONDS-unset}" >>"$tmp/usage-args"
+printf '{"best":null,"choice":"unknown","fetched_at":1,"accounts":[]}\n'
+EOF
+chmod +x "$tmp/cam-usage"
+: >"$tmp/usage-args"
+env -u CAM_USAGE_FRESH_SECONDS CAM_BIN="$tmp/cam-usage" CAM_TEST_KEYCHAIN="$tmp/keychain" "$BIN" --poll --display off >/dev/null 2>&1 </dev/null
+env -u CAM_USAGE_FRESH_SECONDS CAM_BIN="$tmp/cam-usage" CAM_TEST_KEYCHAIN="$tmp/keychain" "$BIN" --poll --display off --fresh >/dev/null 2>&1 </dev/null
+check "今すぐ更新: ふだんは控えの秒数を渡さず、--fresh では 0 を渡す" "$(tr '\n' '|' <"$tmp/usage-args")" "usage --json|unset|usage --json|0|"
+
 exit $fail

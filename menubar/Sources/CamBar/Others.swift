@@ -48,8 +48,17 @@ func othersClock(_ epoch: Double, now: Date) -> String {
     return f.string(from: date)
 }
 
+// cam others が控えに付ける印に加え、CamBar が前回の値を出し続けている間にリセット時刻を過ぎた枠も、同じ扱いにする
+func othersResetPassed(_ w: OtherWindow, now: Date) -> Bool {
+    w.reset_passed == true || (w.resets_at.map { $0 <= now.timeIntervalSince1970 } ?? false)
+}
+
+func othersUsed(_ w: OtherWindow, now: Date) -> Double? {
+    othersResetPassed(w, now: now) ? 0 : w.used_percent
+}
+
 func othersResetText(_ w: OtherWindow, now: Date) -> String {
-    if w.reset_passed == true { return "リセット時刻を過ぎた控え" }
+    if othersResetPassed(w, now: now) { return "リセット時刻を過ぎた控え" }
     guard let at = w.resets_at else { return "" }
     return othersClock(at, now: now) + " リセット"
 }
@@ -130,14 +139,15 @@ struct OthersView: View {
                 }
             }
             ForEach(Array((g.windows ?? []).enumerated()), id: \.offset) { _, w in
+                let used = othersUsed(w, now: now)
                 GridRow {
                     Text(w.name ?? w.id ?? "?").padding(.leading, 10)
-                    Text(othersPercent(w.used_percent))
-                        .foregroundStyle(w.used_percent == nil ? Color.secondary : color(w.used_percent))
+                    Text(othersPercent(used))
+                        .foregroundStyle(used == nil ? Color.secondary : color(used))
                         .gridColumnAlignment(.trailing)
                     Text(othersResetText(w, now: now))
                         .font(.system(size: 10))
-                        .foregroundStyle(w.reset_passed == true ? Color.orange : Color.secondary)
+                        .foregroundStyle(othersResetPassed(w, now: now) ? Color.orange : Color.secondary)
                 }
                 .font(.system(size: 13).monospacedDigit())
                 .fixedSize()

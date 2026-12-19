@@ -276,7 +276,8 @@ private extension UInt8 {
     var isASCIIWhitespace: Bool { self == 0x20 || self == 0x0A || self == 0x0D || self == 0x09 }
 }
 
-// 確かめ用。CamBar --poll --display on|off|asleep|waking
+// 確かめ用。CamBar --poll --display on|off|asleep|waking [--fresh]
+// --fresh は「今すぐ更新」と同じく、cam に60秒以内の控えを使わせない。
 // メニューバーに何も出さず、アプリと同じ1回ぶんの読み取り（Cam.poll）を走らせ、届いた JSON を1件1行の要約で
 // 標準出力に出して終わる。ログは標準エラーに出る。画面の状態は引数で決め、本物の画面は見ない。
 //   on: 画面がついている   off: ついている画面が無い   asleep: 画面はついているが、スリープの通知の後
@@ -293,19 +294,20 @@ func pollPreview(_ args: [String]) -> Never {
     guard env["CAM_BIN"] != nil, env["CAM_TEST_KEYCHAIN"] != nil else {
         fail("CAM_BIN と CAM_TEST_KEYCHAIN が要る。--poll は試験用で、本物の cam と Keychain では走らせない")
     }
-    guard args.count == 2, args[0] == "--display" else {
-        fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep|waking")
+    guard (args.count == 2 || (args.count == 3 && args[2] == "--fresh")), args[0] == "--display" else {
+        fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep|waking [--fresh]")
     }
+    let fresh = args.count == 3
     let display: DisplayState
     switch args[1] {
     case "on": display = DisplayState(online: 1, lit: 1, systemAsleep: false)
     case "off": display = DisplayState(online: 1, lit: 0, systemAsleep: false)
     case "asleep": display = DisplayState(online: 1, lit: 1, systemAsleep: true)
     case "waking": display = DisplayState(online: 1, lit: 1, systemAsleep: false, waking: true)
-    default: fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep|waking")
+    default: fail("使い方: CAM_BIN=<cam> CamBar --poll --display on|off|asleep|waking [--fresh]")
     }
     do {
-        try Cam.poll(display: display, allowRefresh: true) { usage in
+        try Cam.poll(display: display, allowRefresh: true, fresh: fresh) { usage in
             let accounts = usage.accounts.map { a in
                 "\(a.name):\(a.status ?? "?"):\(a.five_hour.map { String(Int($0)) } ?? "-")"
             }

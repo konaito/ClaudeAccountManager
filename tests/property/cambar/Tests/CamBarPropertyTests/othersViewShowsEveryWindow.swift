@@ -7,6 +7,7 @@
 // - リセット回数の残りは 0 より多いときだけ「リセット残り N」と出す
 // - 知らない JSON（raw）は「未解釈の JSON」と一緒にそのまま出す
 // - そのほかの取得が失敗しても、Claude の表は消えない
+// - 取得に失敗して前回の値を出している間に、リセット時刻を過ぎた枠は、0% と「リセット時刻を過ぎた控え」にする
 // entrance: OthersView MenuContent
 import Foundation
 import PropertyBased
@@ -66,7 +67,7 @@ struct OtherProductSpec: Sendable, CustomStringConvertible {
 let otherWindowGen = zip(
     Gen.element(of: ["5時間", "週次", "1日"]).map { $0! },
     percentGen.optional(valueRate: 0.7),
-    Gen.int(in: 0...(8 * 86400)).optional(valueRate: 0.8),
+    Gen.int(in: 600...(8 * 86400)).optional(valueRate: 0.8),
     Gen.bool
 ).map { name, used, ahead, passed in
     // cam は控えのリセット時刻を過ぎた枠だけ、使用率を 0 にして印を付ける
@@ -147,5 +148,25 @@ func texts<V: View>(_ view: V) throws -> [String] {
             #expect(t.contains(a.name) || t.contains("*" + a.name), "\(a.name) の行が消えた: \(t)")
         }
         #expect(t.contains(failure), "そのほかの失敗の理由が無い: \(t)")
+    }
+}
+
+// 前回取れた値（リセット前の枠）を出したまま、そのほかの取得が失敗し、時間がたった
+let staleOthersGen = zip(othersGen, Gen.int(in: 1...(10 * 86400)), reasonGen)
+
+@MainActor
+@Test func staleOthersAfterFailureAreReset() async {
+    await propertyCheck(count: 100, input: staleOthersGen) { input in
+        let (specs, elapsed, failure) = input
+        let o = try others(specs)
+        let later = Date().addingTimeInterval(Double(elapsed))
+        let t = try texts(OthersView(others: o, error: failure, now: later))
+        let windows = o.products.flatMap { ($0.groups ?? []).flatMap { $0.windows ?? [] } }
+        let isPassed = { (w: OtherWindow) in w.reset_passed == true || (w.resets_at.map { $0 <= later.timeIntervalSince1970 } ?? false) }
+        let shownZero = { (w: OtherWindow) in isPassed(w) || (w.used_percent.map { Int($0.rounded()) == 0 } ?? false) }
+        #expect(t.filter { $0 == "リセット時刻を過ぎた控え" }.count == windows.filter(isPassed).count, "リセット時刻を過ぎた枠の数が違う: \(specs) \(t)")
+        #expect(t.filter { $0 == "0%" }.count == windows.filter(shownZero).count, "0% の数が違う: \(specs) \(t)")
+        #expect(t.filter { $0 == "不明" }.count == windows.filter { !isPassed($0) && $0.used_percent == nil }.count, "不明の数が違う: \(specs) \(t)")
+        #expect(t.contains(failure), "取得の失敗の理由が無い: \(t)")
     }
 }
