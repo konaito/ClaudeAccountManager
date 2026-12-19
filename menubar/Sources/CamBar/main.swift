@@ -19,22 +19,14 @@ struct Account: Decodable, Identifiable {
     let seven_day_resets_at: Double?
     // setup-token か login。古い cam には無い
     let auth: String?
-    let token_expires_at: Double?
     var id: String { name }
 }
 
-// cam の SETUP_TOKEN_WARN_DAYS と同じ値。JSON には入らないので、cam の値を変えたらここも変える
-let setupTokenWarnSeconds: Double = 30 * 86400
-
-func setupTokenText(_ a: Account, now: Date) -> (String, Color)? {
-    guard a.auth == "setup-token" else { return nil }
-    guard let exp = a.token_expires_at else { return ("setup-token", .secondary) }
-    let f = DateFormatter()
-    f.dateFormat = "yyyy/M/d"
-    let left = exp - now.timeIntervalSince1970
-    if left <= 0 { return ("setup-token の期限切れ（\(f.string(from: Date(timeIntervalSince1970: exp))) ごろ）", .red) }
-    if left <= setupTokenWarnSeconds { return ("setup-token の期限が近い（\(f.string(from: Date(timeIntervalSince1970: exp))) ごろ）", .orange) }
-    return ("setup-token・\(f.string(from: Date(timeIntervalSince1970: exp))) ごろまで", .secondary)
+// 「不明」の欄に出す理由。cam が setup-token のコマンドを notoken にするのは期限切れのときだけで、
+// その理由の文（setup-token の期限切れ…）はメニューに出さない（2026-12-20）。cam usage には出る
+func unknownReason(_ a: Account) -> String {
+    if a.auth == "setup-token", a.status == "notoken" { return "" }
+    return a.reason ?? "一度 \(a.name) を起動すると直る"
 }
 
 struct Usage: Decodable {
@@ -147,9 +139,6 @@ struct UsageView: View {
                 // cam auto が選ぶコマンドには * を付ける
                 Text(best ? "*\(a.name)" : a.name).font(.system(size: 13))
                 Text(a.email).font(.system(size: 10)).foregroundStyle(.secondary)
-                if let (text, tint) = setupTokenText(a, now: now) {
-                    Text(text).font(.system(size: 10)).foregroundStyle(tint)
-                }
                 if a.status == "cached", let asOf = a.as_of {
                     Text(asOfText(asOf, now: now) + " 時点の値").font(.system(size: 10)).foregroundStyle(.orange)
                 } else if a.status == "ok", a.auth == "setup-token", let asOf = a.as_of {
@@ -163,7 +152,7 @@ struct UsageView: View {
                     // 短い文なので、5時間枠のリセットの列だけに置く。3列にまたがせると、Grid が名前と週次の列を縮める
                     Text(refreshingText).font(.system(size: 10)).foregroundStyle(.secondary)
                 } else {
-                    Text(a.reason ?? "一度 \(a.name) を起動すると直る").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(unknownReason(a)).font(.system(size: 10)).foregroundStyle(.secondary)
                         .gridCellColumns(3)
                 }
             } else {

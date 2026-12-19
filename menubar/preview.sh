@@ -97,21 +97,39 @@ dev error - - 0 0 0 -
 EOF
 
 # setup-token のコマンド（issue #95）。agent は期限が先、ceo は期限の30日前を切った、shared は見込みの期限を過ぎた。
-# 目印（~/.cam/setup-token/<名前>）の発行日だけを置く。使用率の行は cam が setup-token のコマンドに出す形
+# 目印（~/.cam/setup-token/<名前>）の発行日だけを置く。使用率の行は cam が setup-token のコマンドに出す形。
+# メニューには、期限が先でも近くても過ぎていても、setup-token の文と期限の文を出さない（cam usage には出す）。
+# 描いた PNG を OCR で読み、その文が無く、statusline で見た時刻、使用率、タイトルが出ていることを確かめる。違えば終了コード 1
 mkdir -p "$tmp/home/.cam/setup-token"
 echo "$(at "2026-12-17 00:00") $(at "2026-12-17 00:00") -" >"$tmp/home/.cam/setup-token/agent"
 echo "$(at "2025-12-30 00:00") $(at "2025-12-30 00:00") -" >"$tmp/home/.cam/setup-token/ceo"
 echo "$(at "2025-12-01 00:00") $(at "2025-12-01 00:00") -" >"$tmp/home/.cam/setup-token/shared"
 # agent は statusline で18:40 に見た値（1を足したもの）、ceo は statusline の控えが無い、cto は前の日に見た値で5時間枠はリセット済み
 echo "$(at "2026-12-17 00:00") $(at "2026-12-17 00:00") -" >"$tmp/home/.cam/setup-token/cto"
-scenario setup_token "2026-12-17 19:00" <<EOF
+st_title=$(scenario setup_token "2026-12-17 19:00" <<EOF
 agent ok 42 55 $(at "2026-12-17 19:50") $(at "2026-12-23 12:00") $(at "2026-12-17 18:40") statusline - 0
 ceo error - - 0 0 0 st-nodata - 0
 coo ok 20.0 58.0 $(at "2026-12-17 22:00") $(at "2026-12-21 10:00") $(at "2026-12-17 19:00")
 cto ok 0 37 0 $(at "2026-12-23 19:00") $(at "2026-12-16 23:10") statusline - 0
 shared notoken - - 0 0 0 st-expired
 EOF
+)
+echo "$st_title"
 rm -rf "$tmp/home/.cam/setup-token"
+[[ "$st_title" == "setup_token: title: cto 0%" ]] || { echo "setup_token: タイトルが cto 0% でない" >&2; exit 1; }
+swiftc -O "$here/ocr.swift" -o "$tmp/ocr"
+"$tmp/ocr" "$out/setup_token.png" >"$out/setup_token.ocr.txt"
+expect_ocr() {  # expect_ocr <説明> <grep -E の式> <件数>
+    local n
+    n=$(grep -cE "$2" "$out/setup_token.ocr.txt" || true)
+    [[ "$n" == "$3" ]] || { echo "setup_token: $1 が $3 件のはずが $n 件（$out/setup_token.ocr.txt）" >&2; exit 1; }
+}
+expect_ocr "setup-token の語" 'setup-token' 0
+expect_ocr "期限の文" '期限' 0
+expect_ocr "agent の 18:40 に statusline で見た値" '^18:40 ?に ?statusline ?で見た値$' 1
+expect_ocr "cto の 12/16 23:10 に statusline で見た値" '^12/16 23:10 ?に ?statusline ?で見た値$' 1
+for p in 42% 55% 20% 58% 0% 37%; do expect_ocr "使用率 $p" "^$p\$" 1; done
+echo "setup_token: OCR で setup-token と期限の文が無く、statusline の時刻と使用率があることを確かめた"
 
 # そのほか（issue #105）。cam others --json の出力も cam 自身に作らせる。codex・agy・grok は一時 HOME の .local/bin に置いた
 # 偽物（tests/fixtures/others/fakes.sh）で、2026-12-20 の実測の形のフィクスチャを返す。本物の CLI は呼ばない。

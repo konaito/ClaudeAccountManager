@@ -371,13 +371,13 @@ cam token ceo --remove    # 外す。次の起動から /login の資格情報�
 
 目印があるのに Keychain からトークンを読めないときは、起動せずに止まります。/login の資格情報に黙って戻すと、期限の切れたログインで動き出すためです。`cam token <名前>` で入れ直すか、`cam token <名前> --remove` で外します。
 
-どちらの資格情報で動くかは、`cam list`、`cam usage`、`cam usage --json` の `auth`（`setup-token` か `login`）、メニューバーに出ます。`cam auto` も、選んだコマンドが setup-token なら1行知らせます。動いているセッションでは `claude auth status` の `authMethod` が `oauth_token` になります。
+どちらの資格情報で動くかは、`cam list`、`cam usage`、`cam usage --json` の `auth`（`setup-token` か `login`）に出ます。メニューバーには出しません。`cam auto` も、選んだコマンドが setup-token なら1行知らせます。動いているセッションでは `claude auth status` の `authMethod` が `oauth_token` になります。
 
 ### 期限
 
 公式の文書では、トークンは1年使えます。発行の時刻は分からないので、cam は発行日の365日後を期限の見込みとして「ごろ」を付けて出します。Claude Code は期限が近づいても知らせません。
 
-- 期限の30日前から、`cam usage` とメニューバーに「期限が近い」と出します
+- 期限の30日前から、`cam usage` に「期限が近い」と出します。メニューバーには、期限が近いことも過ぎたことも出しません
 - 見込みの期限を過ぎたコマンドは、`cam usage` で状態が `notoken` になり、作り直しを促します。`cam auto` の候補にもなりません
 - 作り直すときは、`claude setup-token` でトークンを作り、`cam token <名前>` で入れ直します
 
