@@ -231,29 +231,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let host = NSHostingView(rootView: MenuContent(usage: usage, error: error, others: others, othersError: othersError, othersLoading: othersLoading))
+        let now = Date()
+        let host = NSHostingView(rootView: MenuContent(usage: usage, error: error, others: others, othersError: othersError, now: now))
         host.frame.size = host.fittingSize
-        let view = NSMenuItem()
-        view.view = host
-        menu.addItem(view)
-        menu.addItem(.separator())
-        let updated = NSMenuItem(title: updatedText(), action: nil, keyEquivalent: "")
-        updated.isEnabled = false
-        menu.addItem(updated)
-        let reload = NSMenuItem(title: "今すぐ更新", action: #selector(refreshNow), keyEquivalent: "r")
-        reload.target = self
-        menu.addItem(reload)
-        let quit = NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(quit)
-    }
-
-    func updatedText() -> String {
-        if loading { return "更新中…" }
-        guard let usage else { return "未取得" }
-        let f = DateFormatter()
-        f.dateFormat = "H:mm"
-        return "更新: " + f.string(from: Date(timeIntervalSince1970: usage.fetched_at))
+        fillMenu(menu, content: host,
+                 footer: menuFooterText(usage: usage, loading: loading, others: others, othersLoading: othersLoading, now: now),
+                 reload: #selector(refreshNow), target: self)
     }
 
     @objc func refreshNow() {
@@ -352,6 +335,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func updateTitle() {
         item.button?.title = menuTitle(usage, error: error)
     }
+}
+
+func menuFooterText(usage: Usage?, loading: Bool, others: Others?, othersLoading: Bool, now: Date) -> String {
+    let claude = loading ? "更新中…" : usage.map { "更新: " + asOfText($0.fetched_at, now: now) } ?? "未取得"
+    let rest = othersLoading ? "取得中…" : others.map { asOfText($0.fetched_at, now: now) } ?? "未取得"
+    return claude + "　そのほか: " + rest
+}
+
+func fillMenu(_ menu: NSMenu, content: NSView, footer: String, reload: Selector, target: AnyObject?) {
+    menu.removeAllItems()
+    let view = NSMenuItem()
+    view.view = content
+    menu.addItem(view)
+    menu.addItem(.separator())
+    let updated = NSMenuItem(title: footer, action: nil, keyEquivalent: "")
+    updated.isEnabled = false
+    menu.addItem(updated)
+    let reloadItem = NSMenuItem(title: "今すぐ更新", action: reload, keyEquivalent: "r")
+    reloadItem.target = target
+    menu.addItem(reloadItem)
+    menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 }
 
 func menuTitle(_ usage: Usage?, error: String?) -> String {

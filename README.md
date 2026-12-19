@@ -527,7 +527,9 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 
 ### そのほかの製品の使用枠
 
-メニューを開くと、Claude の表の下に「そのほか」として、Codex、agy、Grok の順にプランの使用枠を出します（#105）。各枠には名前、使用率、リセット時刻（日本時間）を出します。Codex のリセットの回数が残っているときは「リセット残り N」と出します。メニューバーのタイトルと Claude の表には使いません。
+メニューを開くと、Claude の表の下の線に続けて、Codex、agy、Grok の順にプランの使用枠を出します（#105）。見出しは付けず、製品名から始めます。各枠には名前、使用率、リセット時刻（日本時間）を出します。Codex のリセットの回数が残っているときは「リセット残り N」と出します。メニューバーのタイトルと Claude の表には使いません。
+
+そのほかを取った時刻は、「今すぐ更新」の上の行に、Claude の更新時刻と並べて「更新: 2:50　そのほか: 2:57」の形で出します。前の日の時刻には日付を付けます。読み込んでいる側は「更新中…」か「そのほか: 取得中…」に替わり、もう一方の時刻は残ります。そのほかがまだ取れていなければ「そのほか: 未取得」と出します。
 
 値は `cam others --json` から取ります。`cam usage` と `cam auto` はこの入口を呼びません。agy の取得に1回4秒ほどかかるためです。CamBar は `cam usage --json` とは別に `cam others --json` を呼び、遅くても失敗しても、タイトルと Claude の表は先に替えます。取れなかった製品は、0% ではなく「不明」と理由を出します。
 
@@ -552,7 +554,7 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - 起動するモデルの決め方の試験は `tests/model_resolve_test.sh` です。HOME と作業フォルダを一時ディレクトリに替え、settings.json、`.claude/settings.json`、`/model` の保存の控え、会話の記録、`ANTHROPIC_MODEL` を置いて、`cam auto` が起動するコマンドと表示を確かめます
 - `cam usage --json --refresh` の試験は `tests/usage_refresh_test.sh` です。`tests/auto_refresh_test.sh` と同じ差し替えに加え、API を呼んだ回数を `CAM_TEST_API_LOG` で数えます
 - `cam others` の試験は `tests/others_test.sh` です。HOME を一時ディレクトリに替え、偽の codex・agy・grok（`tests/fixtures/others/fakes.sh`）を `$HOME/.local/bin` に置き、2026-12-20 の実測の形のフィクスチャで、枠の増減、欠けた値、エラー、時間切れ、控えを確かめます
-- CamBar が `cam others` を呼ぶところの試験は `tests/cambar_others_test.sh` です。`CamBar --others` で、時間切れ、`cam others` の無い前の版の cam、`--fresh` の渡し方を確かめます。表示の試験は `tests/property/cambar/run.sh --tree . --filter othersViewShowsEveryWindow` です。この中には、取得に失敗して前の値を出している間にリセット時刻を過ぎた枠を 0% と出す試験と、そのほかの失敗で Claude の表が消えない試験も入っています
+- CamBar が `cam others` を呼ぶところの試験は `tests/cambar_others_test.sh` です。`CamBar --others` で、時間切れ、`cam others` の無い前の版の cam、`--fresh` の渡し方を確かめます。表示の試験は `tests/property/cambar/run.sh --tree . --filter othersViewShowsEveryWindow` です。この中には、取得に失敗して前の値を出している間にリセット時刻を過ぎた枠を 0% と出す試験と、そのほかの失敗で Claude の表が消えない試験と、見出しを出さずに製品名から始める試験も入っています。「今すぐ更新」の上の行の文と位置の試験は `tests/property/cambar/run.sh --tree . --filter menuFooterShowsBothTimes` です
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます

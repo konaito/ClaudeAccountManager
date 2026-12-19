@@ -151,6 +151,25 @@ func texts<V: View>(_ view: V) throws -> [String] {
     }
 }
 
+@MainActor
+@Test func othersStartWithProductName() async {
+    await propertyCheck(count: 50, input: zip(scenarioGen, othersGen)) { input in
+        let (s, specs) = input
+        let o = try others(specs)
+        let t = try texts(OthersView(others: o, error: nil))
+        #expect(t.first == specs.first?.id, "そのほかの先頭が製品名でない: \(t)")
+        #expect(!t.contains { $0.contains("そのほか") || $0.hasPrefix("取得") }, "そのほかに見出しか取得の時刻がある: \(t)")
+
+        let usage = try s.usage()
+        let now = Date()
+        let menu = MenuContent(usage: usage, error: nil, others: o, othersError: nil, now: now)
+        let m = try texts(menu)
+        let claude = try texts(UsageView(usage: usage, error: nil, now: now))
+        #expect(m.count > claude.count && m[claude.count] == specs.first?.id, "Claude の表の直後が製品名でない: \(m)")
+        #expect(try menu.inspect().findAll(ViewType.Divider.self).count == 1, "Claude の表とそのほかの間の線が1本でない")
+    }
+}
+
 // 前回取れた値（リセット前の枠）を出したまま、そのほかの取得が失敗し、時間がたった
 let staleOthersGen = zip(othersGen, Gen.int(in: 1...(10 * 86400)), reasonGen)
 

@@ -70,18 +70,10 @@ func othersPercent(_ v: Double?) -> String {
 struct OthersView: View {
     let others: Others?
     let error: String?
-    var loading = false
     var now = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("そのほか")
-                Spacer(minLength: 14)
-                Text(fetchedText)
-            }
-            .font(.system(size: 10))
-            .foregroundStyle(.secondary)
             if let others {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
                     ForEach(others.products) { p in
@@ -102,12 +94,6 @@ struct OthersView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-
-    var fetchedText: String {
-        if loading { return "取得中…" }
-        guard let others else { return "" }
-        return "取得 " + othersClock(others.fetched_at, now: now)
     }
 
     @ViewBuilder
@@ -191,14 +177,13 @@ struct MenuContent: View {
     let error: String?
     let others: Others?
     let othersError: String?
-    var othersLoading = false
     var now = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             UsageView(usage: usage, error: error, now: now)
             Divider().padding(.horizontal, 14)
-            OthersView(others: others, error: othersError, loading: othersLoading, now: now)
+            OthersView(others: others, error: othersError, now: now)
         }
     }
 }
