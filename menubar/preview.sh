@@ -18,7 +18,8 @@ bin="$(cd "$here" && swift build --show-bin-path)/CamBar"
 at() { date -j -f "%Y-%m-%d %H:%M:%S" "$1:00" +%s; }
 
 # scenario <名前> <今の時刻> [jq の式] : 標準入力の行（usage_row の形）で JSON を作って描く。
-# jq の式を渡すと、cam が出した JSON にその式を当ててから描く
+# jq の式を渡すと、cam が出した JSON にその式を当ててから描く。
+# OTHERS に cam others --json の出力のファイルを入れておくと、Claude の表の下にそのほかも描く
 scenario() {
     local name="$1" now
     now=$(at "$2")
@@ -27,7 +28,7 @@ scenario() {
         | jq --argjson now "$now" '.fetched_at = $now | .accounts |= map(.email = "\(.name)@example.com")' \
         | jq "${3:-.}" \
         >"$out/$name.json"
-    echo "$name: $("$bin" --render "$out/$name.json" "$out/$name.png" "$now")"
+    echo "$name: $("$bin" --render "$out/$name.json" "$out/$name.png" "$now" ${OTHERS:+"$OTHERS"})"
 }
 
 # 2026-11-28 1:30 の状況（issue #21）。agent は5時間枠が上限、ほかは前日 3:22・3:36 の控えでトークンが期限切れ。
@@ -111,3 +112,40 @@ cto ok 0 37 0 $(at "2026-12-23 19:00") $(at "2026-12-16 23:10") statusline - 0
 shared notoken - - 0 0 0 st-expired
 EOF
 rm -rf "$tmp/home/.cam/setup-token"
+
+# そのほか（issue #105）。cam others --json の出力も cam 自身に作らせる。codex・agy・grok は一時 HOME の .local/bin に置いた
+# 偽物（tests/fixtures/others/fakes.sh）で、2026-12-20 の実測の形のフィクスチャを返す。本物の CLI は呼ばない。
+# others は取れた状況。others_fallback は 7:40 に --fresh で取り直し、Codex は応答が無く控え（5時間枠はリセット時刻を
+# 過ぎた）、agy は控えが無いまま時間切れ、Grok は知らない JSON を返した状況
+. "$here/../tests/fixtures/others/fakes.sh"
+fix="$here/../tests/fixtures/others"
+fx="$tmp/others-fx"
+mkdir -p "$fx"
+others_fakes "$tmp/home/.local/bin" "$fx" "$tmp/others-calls"
+cp "$fix/codex_20261220.json" "$fx/codex"
+cp "$fix/agy_20261220.json" "$fx/agy.out"
+cp "$fix/grok_error.txt" "$fx/grok.err"
+echo 1 >"$fx/grok.rc"
+others_json() {  # others_json <書き出し先> <今の時刻> [cam others の引数...]
+    local dest="$1" now n
+    now=$(at "$2")
+    shift 2
+    for n in codex agy grok; do
+        grep -qx '# cam-others-fake' "$tmp/home/.local/bin/$n" || { echo "中断: 偽の $n が無い" >&2; exit 2; }
+    done
+    HOME="$tmp/home" CAM_TEST_NOW="$now" "$cam" others --json "$@" >"$dest"
+}
+rows_others() {
+    cat <<EOF
+agent ok 20.0 30.0 $(at "2026-12-20 04:00") $(at "2026-12-23 10:00") $(at "2026-12-20 02:00")
+ceo ok 35.0 55.0 $(at "2026-12-20 05:00") $(at "2026-12-24 09:00") $(at "2026-12-20 02:00")
+EOF
+}
+others_json "$out/others.others.json" "2026-12-20 02:00"
+rows_others | OTHERS="$out/others.others.json" scenario others "2026-12-20 02:00"
+echo exit >"$fx/codex.mode"
+echo 3 >"$fx/agy.sleep"
+rm -f "$tmp/home/.cam/others-cache/agy.json" "$fx/grok.rc" "$fx/grok.err"
+cp "$fix/grok_unknown.json" "$fx/grok.out"
+CAM_OTHERS_TIMEOUT=1 others_json "$out/others_fallback.others.json" "2026-12-20 07:40" --fresh
+rows_others | OTHERS="$out/others_fallback.others.json" scenario others_fallback "2026-12-20 07:40"

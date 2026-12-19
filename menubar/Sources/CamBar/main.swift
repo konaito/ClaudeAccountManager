@@ -204,6 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 起きた後の読み取り（#34）を、動いている読み取りが終わるのを待って走らせる
     var pollAfterLoading = false
     var timer: Timer?
+    // そのほかの製品（#105）。Claude の usage・error・loading とは分け、タイトルには使わない
+    var others: Others?
+    var othersError: String?
+    var othersLoading = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let button = item.button {
@@ -218,13 +222,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateTitle()
         power.onSettled = { [weak self] in self?.refreshAfterWake() }
         refresh()
+        refreshOthers(fresh: false)
         // 使用率の API は公開されていないので、間隔は控えめにする
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            self?.refresh()
+            self?.refreshOthers(fresh: false)
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let host = NSHostingView(rootView: UsageView(usage: usage, error: error))
+        let host = NSHostingView(rootView: MenuContent(usage: usage, error: error, others: others, othersError: othersError, othersLoading: othersLoading))
         host.frame.size = host.fittingSize
         let view = NSMenuItem()
         view.view = host
@@ -248,12 +256,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return "更新: " + f.string(from: Date(timeIntervalSince1970: usage.fetched_at))
     }
 
-    @objc func refreshNow() { refresh() }
+    @objc func refreshNow() {
+        refresh(fresh: true)
+        refreshOthers(fresh: true)
+    }
 
     // 使用率を読む。画面がついていれば、期限切れで値の分からないコマンドを cam に更新させる。
     // 更新の対象があるとき、cam は今の値を先に出し、更新してから取り直した値をもう1件出す。
     // 1件目で表示を替えるので、更新（1コマンド数秒）の間も表示は待たせない
-    func refresh() {
+    func refresh(fresh: Bool = false) {
         guard !loading else { return }
         loading = true
         pollCount += 1
@@ -264,11 +275,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if withRefresh { refreshRunning = true }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result {
-                try Cam.poll(display: display, allowRefresh: allowRefresh) { u in
+                try Cam.poll(display: display, allowRefresh: allowRefresh, fresh: fresh) { u in
                     DispatchQueue.main.async { self?.received(u, poll: poll, withRefresh: withRefresh) }
                 }
             }
             DispatchQueue.main.async { self?.finished(result, poll: poll, withRefresh: withRefresh) }
+        }
+    }
+
+    // cam others を1回走らせる。Claude の読み取りとは別に動かし、遅くても失敗してもタイトルと Claude の表に触らない。
+    // 失敗したときは前回の値を残し、失敗したことだけ出す
+    func refreshOthers(fresh: Bool) {
+        guard !othersLoading else { return }
+        othersLoading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result { try Cam.others(fresh: fresh) }
+            DispatchQueue.main.async { self?.receivedOthers(result) }
+        }
+    }
+
+    func receivedOthers(_ result: Result<Others, Error>) {
+        othersLoading = false
+        switch result {
+        case .success(let o):
+            others = o
+            othersError = nil
+        case .failure(let e):
+            othersError = e.localizedDescription
         }
     }
 
@@ -344,6 +377,8 @@ if let mode = arguments.first, mode.hasPrefix("--") {
         MainActor.assumeIsolated { renderPreview(rest) }
     case "--poll":
         pollPreview(rest)
+    case "--others":
+        othersPreview(rest)
     case "--print-path":
         // cam に渡す PATH。試験が、この PATH で claude が偽物を指すことを確かめるのに使う
         print(Cam.searchPath)
@@ -354,7 +389,7 @@ if let mode = arguments.first, mode.hasPrefix("--") {
         print("\(display.awake ? "ついている" : "消えている")（\(display.text)）")
         exit(0)
     default:
-        FileHandle.standardError.write("知らない引数: \(mode)（--render、--poll、--print-path、--display-state）\n".data(using: .utf8)!)
+        FileHandle.standardError.write("知らない引数: \(mode)（--render、--poll、--others、--print-path、--display-state）\n".data(using: .utf8)!)
         exit(2)
     }
 }

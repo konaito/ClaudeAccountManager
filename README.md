@@ -167,6 +167,7 @@ cam auto               # 7日枠の保護枠を残せるコマンドから選ん
 cam re                 # この端末で最後に閉じたセッションを、cam auto が選んだコマンドで再開する
 cam usage              # 各コマンドの使用率と、cam auto が選ぶコマンド（--json でメニューバー用）
 cam usage --json --refresh  # メニューバー用。期限切れで値の分からないコマンドを更新してから出す
+cam others             # Codex・agy・Grok のプランの使用枠（--json でメニューバー用。cam auto は見ない）
 cam refresh            # 期限切れのトークンを Claude Code 本体に更新させる（名前を付けるとそのコマンドだけ）
 cam sync ceo           # 共有リンクと MCP を同期する（起動時にも自動で行う）
 cam sync ceo --trust   # 同期と cam trust を1回の読み込みで行う（起動用コマンドが使う）
@@ -520,9 +521,23 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 
 ログを掃除するアプリがこのファイルを消すと、launchd が開いた標準エラーは消えたファイルを指したままになります。CamBar は1行書くたびに標準エラーのリンク数を見て、0 なら同じ場所に開き直します（#94）。
 
-見た目を確かめるときは `menubar/preview.sh` を走らせます。決まった状況の `cam usage --json` を一時ディレクトリの HOME で作り、メニューの中身を `menubar/.build/preview/` に PNG で書き出し、メニューバーのタイトルを標準出力に出します。本物の設定・Keychain・API には触らず、メニューバーにも何も出しません。`expired.png` と `refreshing.png` は、同じ状況の更新前と更新中の表示です。`short_reason.png` は、5時間枠が「不明」で理由の文が短い行の表示です（#35）。`login_ended.png` は、ログインの期限切れの行と、5時間以内の控えのある期限切れの行の表示です（#94）。
+見た目を確かめるときは `menubar/preview.sh` を走らせます。決まった状況の `cam usage --json` を一時ディレクトリの HOME で作り、メニューの中身を `menubar/.build/preview/` に PNG で書き出し、メニューバーのタイトルを標準出力に出します。本物の設定・Keychain・API には触らず、メニューバーにも何も出しません。`expired.png` と `refreshing.png` は、同じ状況の更新前と更新中の表示です。`short_reason.png` は、5時間枠が「不明」で理由の文が短い行の表示です（#35）。`login_ended.png` は、ログインの期限切れの行と、5時間以内の控えのある期限切れの行の表示です（#94）。`others.png` と `others_fallback.png` は、そのほかが付いたメニューです（#105）。後者は、Codex が控えの値でリセット時刻を過ぎた枠がある状況、agy が時間切れの状況、Grok が知らない JSON を返した状況です。そのほかの JSON も一時 HOME の `cam others --json` で作り、codex・agy・grok は偽物にします。
 
 アプリが cam を呼ぶところを確かめるときは、`CamBar --poll --display on|off|asleep` を使います。メニューバーに何も出さず、アプリと同じ1回ぶんの読み取りを走らせ、受け取った JSON の要約を標準出力に、記録を標準エラーに出します。画面の状態は引数で渡し、本物の画面は見ません。一時 HOME と `CAM_TEST_*` で差し替えた試験（`tests/cambar_poll_test.sh`）からだけ使ってください。本物の HOME で `--display on` を付けると、本物のアカウントの更新が走ります。`CAM_BIN` と `CAM_TEST_KEYCHAIN` が無ければ断ります。`CamBar --display-state` は、今の画面の判定を出します。
+
+### そのほかの製品の使用枠
+
+メニューを開くと、Claude の表の下に「そのほか」として、Codex、agy、Grok の順にプランの使用枠を出します（#105）。各枠には名前、使用率、リセット時刻（日本時間）を出します。Codex のリセットの回数が残っているときは「リセット残り N」と出します。メニューバーのタイトルと Claude の表には使いません。
+
+値は `cam others --json` から取ります。`cam usage` と `cam auto` はこの入口を呼びません。agy の取得に1回4秒ほどかかるためです。CamBar は `cam usage --json` とは別に `cam others --json` を呼び、遅くても失敗しても、タイトルと Claude の表は先に替えます。取れなかった製品は、0% ではなく「不明」と理由を出します。
+
+製品ごとの取り方は次の1つずつです。ログイン、トークンの更新、リセットクレジットの消費、モデルへの推論はしません。`auth.json` と Keychain も読みません。
+
+- Codex: `~/.local/bin/codex -s read-only -a never app-server` に JSON-RPC で `account/rateLimits/read` を送ります。`rateLimitsByLimitId` のバケットを全部出し、無ければ `rateLimits` を1件出します。`accountId` と `rateLimitUpsell` は出しません。`windowDurationMins` が 300 の枠は「5時間」、10080 の枠は「週次」と出します
+- agy: `agy usage --json` の `command.data.groups` の枠を全部出します。使用率は 1 − `remaining_fraction` です
+- Grok: `grok usage --json` を呼びます。1.0.116 はシェルからは使用枠を出せず、理由を返して終了コード 1 で終わります。メニューにはその理由を短く出します。JSON が返ったときは、形が分からないので枠に分けず、「未解釈の JSON」として出力のまま出します。`grok` の画面（TUI）の `/usage` は、今のセッションとログインのロックを取り合うので使いません
+
+製品ごとに15秒で打ち切ります。CamBar も、`cam others` が20秒で終わらなければ止めます。取れた値は製品ごとに `~/.cam/others-cache/<製品>.json` に控え、60秒以内ならその控えを出します。メニューの「今すぐ更新」は、Claude もそのほかも控えを使わずに取り直します。取れなかったときに控えがあれば、「◯時◯分時点の値」と理由を一緒に出します。控えのリセット時刻を過ぎた枠だけ、使用率を 0% とし、「リセット時刻を過ぎた控え」と出します。
 
 ## 注意
 
@@ -536,6 +551,8 @@ CamBar は、cam に渡す PATH の先頭に `~/.local/bin` を足します。la
 - Fable の週枠の試験は `tests/fable_limit_test.sh` です。HOME を一時ディレクトリに替え、Keychain と API の応答を差し替えて、API の本文から選び方、表示、`--json`、控えまでを確かめます。選び方と `--model` の扱いは `tests/auto_choice_test.sh` にもあります
 - 起動するモデルの決め方の試験は `tests/model_resolve_test.sh` です。HOME と作業フォルダを一時ディレクトリに替え、settings.json、`.claude/settings.json`、`/model` の保存の控え、会話の記録、`ANTHROPIC_MODEL` を置いて、`cam auto` が起動するコマンドと表示を確かめます
 - `cam usage --json --refresh` の試験は `tests/usage_refresh_test.sh` です。`tests/auto_refresh_test.sh` と同じ差し替えに加え、API を呼んだ回数を `CAM_TEST_API_LOG` で数えます
+- `cam others` の試験は `tests/others_test.sh` です。HOME を一時ディレクトリに替え、偽の codex・agy・grok（`tests/fixtures/others/fakes.sh`）を `$HOME/.local/bin` に置き、2026-12-20 の実測の形のフィクスチャで、枠の増減、欠けた値、エラー、時間切れ、控えを確かめます
+- CamBar が `cam others` を呼ぶところの試験は `tests/cambar_others_test.sh` です。`CamBar --others` で、時間切れ、`cam others` の無い前の版の cam、`--fresh` の渡し方を確かめます。表示の試験は `tests/property/cambar/run.sh --tree . --filter othersViewShowsEveryWindow` です
 - CamBar が cam を呼ぶところの試験は `tests/cambar_poll_test.sh` です。偽の claude を一時 HOME の `.local/bin` に置き、CamBar が cam に渡す PATH でその偽物が見つかることを確かめてから、`CamBar --poll` を動かします
 - 変わっていない `cam sync` が何も書かないことと、入力が変わったら同期し直すことの試験は `tests/sync_unchanged_test.sh` です
 - `/config` の項目、ローカル MCP、`githubRepoPaths`、外部 include の承認、`settings.json` の `model` を共通にする試験は `tests/share_all_test.sh` です。HOME を一時ディレクトリに替え、Keychain を読まないことを、記録するだけの偽の `security` で確かめます

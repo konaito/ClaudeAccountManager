@@ -1,5 +1,6 @@
-// 見た目の確かめ用。CamBar --render <cam usage --json の出力> <PNG の書き出し先> [今の時刻（epoch 秒）]
+// 見た目の確かめ用。CamBar --render <cam usage --json の出力> <PNG の書き出し先> [今の時刻（epoch 秒）] [cam others --json の出力]
 // メニューバーにもメニューにも何も出さず、メニューの中身を PNG に描き、タイトルの文字列を標準出力に出して終わる。
+// cam others の出力を渡したときだけ、Claude の表の下にそのほかを描く。
 // 走らせ方は menubar/preview.sh にある。
 import AppKit
 import SwiftUI
@@ -7,12 +8,15 @@ import SwiftUI
 @MainActor
 func renderPreview(_ args: [String]) -> Never {
     guard args.count >= 2 else {
-        FileHandle.standardError.write("使い方: CamBar --render <json> <png> [now]\n".data(using: .utf8)!)
+        FileHandle.standardError.write("使い方: CamBar --render <json> <png> [now] [others-json]\n".data(using: .utf8)!)
         exit(2)
     }
     do {
         let usage = try JSONDecoder().decode(Usage.self, from: Data(contentsOf: URL(fileURLWithPath: args[0])))
         let now = args.count >= 3 ? Date(timeIntervalSince1970: Double(args[2])!) : Date()
+        let others = try args.count >= 4
+            ? JSONDecoder().decode(Others.self, from: Data(contentsOf: URL(fileURLWithPath: args[3])))
+            : nil
         let title = menuTitle(usage, error: nil)
         let content = VStack(alignment: .leading, spacing: 0) {
             Text("メニューバー:" + title)
@@ -20,7 +24,11 @@ func renderPreview(_ args: [String]) -> Never {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
             Divider()
-            UsageView(usage: usage, error: nil, now: now)
+            if let others {
+                MenuContent(usage: usage, error: nil, others: others, othersError: nil, now: now)
+            } else {
+                UsageView(usage: usage, error: nil, now: now)
+            }
         }
         .background(Color.white)
         .environment(\.colorScheme, .light)
