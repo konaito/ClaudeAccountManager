@@ -19,22 +19,14 @@ struct Account: Decodable, Identifiable {
     let seven_day_resets_at: Double?
     // setup-token か login。古い cam には無い
     let auth: String?
-    let token_expires_at: Double?
     var id: String { name }
 }
 
-// cam の SETUP_TOKEN_WARN_DAYS と同じ値。JSON には入らないので、cam の値を変えたらここも変える
-let setupTokenWarnSeconds: Double = 30 * 86400
-
-func setupTokenText(_ a: Account, now: Date) -> (String, Color)? {
-    guard a.auth == "setup-token" else { return nil }
-    guard let exp = a.token_expires_at else { return ("setup-token", .secondary) }
-    let f = DateFormatter()
-    f.dateFormat = "yyyy/M/d"
-    let left = exp - now.timeIntervalSince1970
-    if left <= 0 { return ("setup-token の期限切れ（\(f.string(from: Date(timeIntervalSince1970: exp))) ごろ）", .red) }
-    if left <= setupTokenWarnSeconds { return ("setup-token の期限が近い（\(f.string(from: Date(timeIntervalSince1970: exp))) ごろ）", .orange) }
-    return ("setup-token・\(f.string(from: Date(timeIntervalSince1970: exp))) ごろまで", .secondary)
+// 「不明」の欄に出す理由。cam が setup-token のコマンドを notoken にするのは期限切れのときだけで、
+// その理由の文（setup-token の期限切れ…）はメニューに出さない（2026-12-20）。cam usage には出る
+func unknownReason(_ a: Account) -> String {
+    if a.auth == "setup-token", a.status == "notoken" { return "" }
+    return a.reason ?? "一度 \(a.name) を起動すると直る"
 }
 
 struct Usage: Decodable {
@@ -147,9 +139,6 @@ struct UsageView: View {
                 // cam auto が選ぶコマンドには * を付ける
                 Text(best ? "*\(a.name)" : a.name).font(.system(size: 13))
                 Text(a.email).font(.system(size: 10)).foregroundStyle(.secondary)
-                if let (text, tint) = setupTokenText(a, now: now) {
-                    Text(text).font(.system(size: 10)).foregroundStyle(tint)
-                }
                 if a.status == "cached", let asOf = a.as_of {
                     Text(asOfText(asOf, now: now) + " 時点の値").font(.system(size: 10)).foregroundStyle(.orange)
                 } else if a.status == "ok", a.auth == "setup-token", let asOf = a.as_of {
@@ -163,7 +152,7 @@ struct UsageView: View {
                     // 短い文なので、5時間枠のリセットの列だけに置く。3列にまたがせると、Grid が名前と週次の列を縮める
                     Text(refreshingText).font(.system(size: 10)).foregroundStyle(.secondary)
                 } else {
-                    Text(a.reason ?? "一度 \(a.name) を起動すると直る").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(unknownReason(a)).font(.system(size: 10)).foregroundStyle(.secondary)
                         .gridCellColumns(3)
                 }
             } else {
@@ -204,6 +193,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 起きた後の読み取り（#34）を、動いている読み取りが終わるのを待って走らせる
     var pollAfterLoading = false
     var timer: Timer?
+    // そのほかの製品（#105）。Claude の usage・error・loading とは分け、タイトルには使わない
+    var others: Others?
+    var othersError: String?
+    var othersLoading = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let button = item.button {
@@ -218,42 +211,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateTitle()
         power.onSettled = { [weak self] in self?.refreshAfterWake() }
         refresh()
+        refreshOthers(fresh: false)
         // 使用率の API は公開されていないので、間隔は控えめにする
-        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            self?.refresh()
+            self?.refreshOthers(fresh: false)
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let host = NSHostingView(rootView: UsageView(usage: usage, error: error))
+        let now = Date()
+        let host = NSHostingView(rootView: MenuContent(usage: usage, error: error, others: others, othersError: othersError, now: now))
         host.frame.size = host.fittingSize
-        let view = NSMenuItem()
-        view.view = host
-        menu.addItem(view)
-        menu.addItem(.separator())
-        let updated = NSMenuItem(title: updatedText(), action: nil, keyEquivalent: "")
-        updated.isEnabled = false
-        menu.addItem(updated)
-        let reload = NSMenuItem(title: "今すぐ更新", action: #selector(refreshNow), keyEquivalent: "r")
-        reload.target = self
-        menu.addItem(reload)
-        let quit = NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(quit)
+        fillMenu(menu, content: host,
+                 footer: menuFooterText(usage: usage, loading: loading, others: others, othersLoading: othersLoading, now: now),
+                 reload: #selector(refreshNow), target: self)
     }
 
-    func updatedText() -> String {
-        if loading { return "更新中…" }
-        guard let usage else { return "未取得" }
-        let f = DateFormatter()
-        f.dateFormat = "H:mm"
-        return "更新: " + f.string(from: Date(timeIntervalSince1970: usage.fetched_at))
+    @objc func refreshNow() {
+        refresh(fresh: true)
+        refreshOthers(fresh: true)
     }
-
-    @objc func refreshNow() { refresh() }
 
     // 使用率を読む。画面がついていれば、期限切れで値の分からないコマンドを cam に更新させる。
     // 更新の対象があるとき、cam は今の値を先に出し、更新してから取り直した値をもう1件出す。
     // 1件目で表示を替えるので、更新（1コマンド数秒）の間も表示は待たせない
-    func refresh() {
+    func refresh(fresh: Bool = false) {
         guard !loading else { return }
         loading = true
         pollCount += 1
@@ -264,11 +247,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if withRefresh { refreshRunning = true }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = Result {
-                try Cam.poll(display: display, allowRefresh: allowRefresh) { u in
+                try Cam.poll(display: display, allowRefresh: allowRefresh, fresh: fresh) { u in
                     DispatchQueue.main.async { self?.received(u, poll: poll, withRefresh: withRefresh) }
                 }
             }
             DispatchQueue.main.async { self?.finished(result, poll: poll, withRefresh: withRefresh) }
+        }
+    }
+
+    // cam others を1回走らせる。Claude の読み取りとは別に動かし、遅くても失敗してもタイトルと Claude の表に触らない。
+    // 失敗したときは前回の値を残し、失敗したことだけ出す
+    func refreshOthers(fresh: Bool) {
+        guard !othersLoading else { return }
+        othersLoading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = Result { try Cam.others(fresh: fresh) }
+            DispatchQueue.main.async { self?.receivedOthers(result) }
+        }
+    }
+
+    func receivedOthers(_ result: Result<Others, Error>) {
+        othersLoading = false
+        switch result {
+        case .success(let o):
+            others = o
+            othersError = nil
+        case .failure(let e):
+            othersError = e.localizedDescription
         }
     }
 
@@ -321,6 +326,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+func menuFooterText(usage: Usage?, loading: Bool, others: Others?, othersLoading: Bool, now: Date) -> String {
+    let claude = loading ? "更新中…" : usage.map { "更新: " + asOfText($0.fetched_at, now: now) } ?? "未取得"
+    let rest = othersLoading ? "取得中…" : others.map { asOfText($0.fetched_at, now: now) } ?? "未取得"
+    return claude + "　そのほか: " + rest
+}
+
+func fillMenu(_ menu: NSMenu, content: NSView, footer: String, reload: Selector, target: AnyObject?) {
+    menu.removeAllItems()
+    let view = NSMenuItem()
+    view.view = content
+    menu.addItem(view)
+    menu.addItem(.separator())
+    let updated = NSMenuItem(title: footer, action: nil, keyEquivalent: "")
+    updated.isEnabled = false
+    menu.addItem(updated)
+    let reloadItem = NSMenuItem(title: "今すぐ更新", action: reload, keyEquivalent: "r")
+    reloadItem.target = target
+    menu.addItem(reloadItem)
+    menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+}
+
 func menuTitle(_ usage: Usage?, error: String?) -> String {
     if let usage, let best = usage.best, let a = usage.accounts.first(where: { $0.name == best }) {
         return " \(best) \(percent(a.five_hour))"
@@ -344,6 +370,8 @@ if let mode = arguments.first, mode.hasPrefix("--") {
         MainActor.assumeIsolated { renderPreview(rest) }
     case "--poll":
         pollPreview(rest)
+    case "--others":
+        othersPreview(rest)
     case "--print-path":
         // cam に渡す PATH。試験が、この PATH で claude が偽物を指すことを確かめるのに使う
         print(Cam.searchPath)
@@ -354,7 +382,7 @@ if let mode = arguments.first, mode.hasPrefix("--") {
         print("\(display.awake ? "ついている" : "消えている")（\(display.text)）")
         exit(0)
     default:
-        FileHandle.standardError.write("知らない引数: \(mode)（--render、--poll、--print-path、--display-state）\n".data(using: .utf8)!)
+        FileHandle.standardError.write("知らない引数: \(mode)（--render、--poll、--others、--print-path、--display-state）\n".data(using: .utf8)!)
         exit(2)
     }
 }

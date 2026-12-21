@@ -3040,6 +3040,264 @@ cmd_re() {
     cmd_auto ${args[@]+"${args[@]}"} --resume "$id" "$@"
 }
 
+# ---- そのほかの製品のプランの使用枠（issue #105） ----
+# CamBar のメニューで Claude の表の下に出す。cam usage と cam auto からは呼ばない（agy は1回に約4.5秒かかる）。
+# 取り方は製品ごとに1つだけ。ログイン、トークンの更新、リセットクレジットの消費、モデルへの推論はしない。
+#   Codex: codex app-server の account/rateLimits/read（JSON-RPC）。auth.json は読まない
+#   agy:   agy usage --json の command.data.groups。文字列の response は読まない
+#   Grok:  grok usage --json。1.0.116 はシェルからは使用枠を出せず、終了コード 1 で理由を返す（~/.grok/docs/user-guide/17-sessions.md）。
+#          TUI の /usage は今のセッションと auth のロックを取り合うので使わない
+# 控えは製品ごとに ~/.cam/others-cache/<製品>.json。取れたときだけ書く。
+OTHERS_CACHE="$CAM_HOME/others-cache"
+OTHERS_FRESH_SECONDS=60
+OTHERS_TIMEOUT=15
+if [[ "${CAM_OTHERS_TIMEOUT:-}" =~ ^[1-9][0-9]{0,3}$ ]]; then OTHERS_TIMEOUT=$CAM_OTHERS_TIMEOUT; fi
+OTHERS_IDS=(codex agy grok)
+
+# perl -e "$OTHERS_RUN_PL" <秒> plain|rpc <コマンド...>
+# 子を自分のプロセスグループで走らせ、時間が来たらグループごと止めて 124 で終わる。
+# rpc は codex app-server に initialize と account/rateLimits/read を送り、id 2 の応答の行だけを出して子を止める。
+# app-server は標準入力が閉じると応答の前に終わるので、応答が来るまで閉じない（2026-12-20 に codex-cli 0.179.0 で確かめた）。
+OTHERS_RUN_PL='
+use strict; use warnings; use POSIX (); use JSON::PP ();
+my ($limit, $mode, @cmd) = @ARGV;
+$SIG{PIPE} = "IGNORE";
+my ($cr, $cw, $pr, $pw);
+if ($mode eq "rpc") { pipe($cr, $cw) or die "pipe: $!"; pipe($pr, $pw) or die "pipe: $!"; }
+my $pid = fork;
+die "fork: $!" unless defined $pid;
+if ($pid == 0) {
+    setpgrp(0, 0);
+    if ($mode eq "rpc") {
+        close $cw; close $pr;
+        open(STDIN, "<&", $cr) or POSIX::_exit(127);
+        open(STDOUT, ">&", $pw) or POSIX::_exit(127);
+    } else {
+        open(STDIN, "<", "/dev/null");
+    }
+    exec { $cmd[0] } @cmd;
+    print STDERR "起動できなかった: $!\n";
+    POSIX::_exit(127);
+}
+my $stop = sub { kill "TERM", -$pid, $pid; };
+my $halt = sub { $stop->(); select(undef, undef, undef, 0.5); kill "KILL", -$pid, $pid; };
+$SIG{TERM} = $SIG{INT} = sub { $halt->(); POSIX::_exit(143) };
+$SIG{ALRM} = sub { $halt->(); POSIX::_exit(124) };
+alarm $limit;
+if ($mode eq "rpc") {
+    close $cr; close $pw;
+    my $old = select $cw; $| = 1; select $old;
+    print $cw qq({"id":1,"method":"initialize","params":{"clientInfo":{"name":"cam-others","version":"0"}}}\n);
+    print $cw qq({"method":"initialized"}\n);
+    print $cw qq({"id":2,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}\n);
+    while (my $line = <$pr>) {
+        my $m = eval { JSON::PP::decode_json($line) };
+        next unless ref $m eq "HASH" && defined $m->{id} && !defined $m->{method} && "$m->{id}" eq "2";
+        print $line;
+        STDOUT->flush;
+        $stop->();
+        POSIX::_exit(0);
+    }
+    waitpid $pid, 0;
+    POSIX::_exit(3);
+}
+waitpid $pid, 0;
+POSIX::_exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+'
+
+OTHERS_DEFS='
+def num: if type == "number" then . else null end;
+def str: if type == "string" then . else null end;'
+
+# codex app-server の id 2 の応答から、出す項目だけを組み立てる。accountId と rateLimitUpsell は出さない
+OTHERS_CODEX_JQ="$OTHERS_DEFS"'
+def wname: if . == 300 then "5時間" elif . == 10080 then "週次"
+    elif type == "number" and . > 0 and . == floor then
+        (if . % 1440 == 0 then "\(. / 1440)日" elif . % 60 == 0 then "\(. / 60)時間" else "\(.)分" end)
+    else null end;
+def win($k): select(type == "object") | (.windowDurationMins | num) as $m
+    | {id: $k, name: (($m | wname) // $k), window_mins: $m, used_percent: (.usedPercent | num), resets_at: (.resetsAt | num)};
+def bucket($k): select(type == "object")
+    | {id: ((.limitId | str) // $k), name: (.limitName | str), plan: (.planType | str), credits: .credits,
+       individual_limit: .individualLimit, spend_control_reached: .spendControlReached,
+       rate_limit_reached_type: .rateLimitReachedType,
+       windows: [(.primary | win("primary")), (.secondary | win("secondary"))]};
+if (.error | type) == "object" then {error: ("codex: " + ((.error.message | str) // "エラーが返った"))}
+elif (.result | type) != "object" then {error: "codex の応答に result が無い"}
+else .result as $r
+    | (if ($r.rateLimitsByLimitId | type) == "object" and ($r.rateLimitsByLimitId | length) > 0
+        then [$r.rateLimitsByLimitId | to_entries[] | .key as $k | .value | bucket($k)]
+        elif ($r.rateLimits | type) == "object" then [$r.rateLimits | bucket("codex")]
+        else null end) as $g
+    | if $g == null then {error: "codex の応答に rateLimits が無い"}
+      else {ok: {plan: ([$g[].plan | strings] | unique | if length > 0 then join("・") else null end),
+                 groups: $g,
+                 reset_credits: ($r.rateLimitResetCredits | if type == "object" then (.availableCount | num) else null end),
+                 ordinary_usage_allowed: $r.ordinaryUsageAllowed}} end
+end'
+
+# agy usage --json の command.data.groups を全部組み立てる。使用率は 1 − remaining_fraction
+OTHERS_AGY_JQ="$OTHERS_DEFS"'
+def iso: str | if . == null then null else (sub("\\.[0-9]+"; "") | try fromdateiso8601 catch null) end;
+def wname: if . == "5h" then "5時間" elif . == "weekly" then "週次" else null end;
+(try .command.data.groups catch null) as $gs
+| if ($gs | type) != "array" then {error: "agy の出力に command.data.groups が無い"}
+  elif ($gs | length) == 0 then {error: "agy の出力の groups が空"}
+  else {ok: {groups: [$gs[] | select(type == "object") | {
+      id: (.id | str), name: (.name | str), description: (.description | str),
+      windows: [(.buckets | if type == "array" then .[] else empty end) | select(type == "object")
+        | (.remaining_fraction | num) as $f
+        | {id: (.id | str), name: ((.window | wname) // (.name | str) // (.id | str) // "?"),
+           label: (.name | str), window: (.window | str), description: (.description | str),
+           remaining_fraction: $f, used_percent: (if $f == null then null else (1 - $f) * 100 end),
+           resets_at: (.reset_time | iso), reset_time: (.reset_time | str)}]}]}}
+  end'
+
+# 製品の JSON の形。取れなかった項目は null のまま残し、0 で埋めない
+OTHERS_PRODUCT_JQ='
+def product($id; $name): {id: $id, name: $name, status: "unknown", reason: null, as_of: null, from_cache: false,
+    plan: null, groups: [], reset_credits: null, ordinary_usage_allowed: null, raw: null};
+def from_cache($now): .from_cache = true
+    | .groups |= map(.windows |= map(
+        if (.resets_at | type) == "number" and .resets_at <= $now then .used_percent = 0 | .reset_passed = true
+        else .reset_passed = false end));'
+
+others_bin() {
+    if [[ -x "$HOME/.local/bin/$1" ]]; then echo "$HOME/.local/bin/$1"; else command -v "$1" 2>/dev/null || true; fi
+}
+
+others_err_line() {
+    sed 's/\x1b\[[0-9;]*m//g; s/^Error: //' "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | head -1 | cut -c1-160 || true
+}
+
+# others_parsed <製品> <作業ディレクトリ>。{"ok": {...}} か {"error": "理由"} を1行出す
+others_parsed() {
+    local id="$1" d="$2" bin rc=0 why
+    bin=$(others_bin "$id")
+    [[ -n "$bin" ]] || { jq -nc --arg e "$id が見つからない" '{error: $e}'; return 0; }
+    case "$id" in
+        codex) perl -e "$OTHERS_RUN_PL" "$OTHERS_TIMEOUT" rpc "$bin" -s read-only -a never app-server ;;
+        *) perl -e "$OTHERS_RUN_PL" "$OTHERS_TIMEOUT" plain "$bin" usage --json ;;
+    esac >"$d/$id.out" 2>"$d/$id.err" || rc=$?
+    if [[ $rc == 124 ]]; then
+        jq -nc --arg e "${OTHERS_TIMEOUT}秒で終わらなかった" '{error: $e}'
+        return 0
+    fi
+    if [[ $rc != 0 ]]; then
+        if [[ $id == grok ]] && grep -q "can't show your plan's usage here yet" "$d/$id.err"; then
+            why="grok usage はシェルからはまだ使用枠を出せない（grok の中の /usage で見る）"
+        elif [[ $id == codex && $rc == 3 ]]; then
+            why="codex app-server が応答を返さずに終わった"
+        else
+            why=$(others_err_line "$d/$id.err")
+            why="${why:-終了コード $rc}"
+        fi
+        jq -nc --arg e "$why" '{error: $e}'
+        return 0
+    fi
+    [[ -s "$d/$id.out" ]] || { jq -nc --arg e "$id が何も出さなかった" '{error: $e}'; return 0; }
+    case "$id" in
+        codex) jq -c "$OTHERS_CODEX_JQ" "$d/$id.out" 2>/dev/null || jq -nc '{error: "codex の応答を読めなかった"}' ;;
+        agy) jq -c "$OTHERS_AGY_JQ" "$d/$id.out" 2>/dev/null || jq -nc '{error: "agy の出力が JSON でない"}' ;;
+        grok)
+            if jq -e . "$d/$id.out" >/dev/null 2>&1; then
+                jq -Rsc '{ok: {raw: (sub("\\s+$"; ""))}}' "$d/$id.out"
+            else
+                jq -nc '{error: "grok の出力が JSON でない"}'
+            fi ;;
+    esac
+}
+
+# others_cache_read <ファイル>。cam others が書いた形の控えなら1行で出す
+others_cache_read() {
+    [[ -f "$1" ]] && jq -ce 'select(type == "object" and (.as_of | type) == "number" and (.groups | type) == "array")' "$1" 2>/dev/null
+}
+
+# others_product <製品> <今> <控えを使わないなら 1> <作業ディレクトリ>。製品の JSON を1行出す
+others_product() {
+    local id="$1" now="$2" fresh="$3" d="$4" name cache cached="" parsed
+    case "$id" in codex) name=Codex ;; agy) name=agy ;; *) name=Grok ;; esac
+    cache="$OTHERS_CACHE/$id.json"
+    cached=$(others_cache_read "$cache") || cached=""
+    if [[ $fresh == 0 && -n "$cached" ]] \
+        && jq -e --argjson now "$now" --argjson s "$OTHERS_FRESH_SECONDS" '.as_of <= $now and $now - .as_of <= $s' <<<"$cached" >/dev/null; then
+        jq -c --argjson now "$now" "$OTHERS_PRODUCT_JQ"' from_cache($now)' <<<"$cached"
+        return 0
+    fi
+    parsed=$(others_parsed "$id" "$d")
+    if jq -e 'has("ok")' <<<"$parsed" >/dev/null 2>&1; then
+        jq -c --arg id "$id" --arg name "$name" --argjson now "$now" "$OTHERS_PRODUCT_JQ"'
+            product($id; $name) + .ok + {status: "ok", as_of: $now}
+            | .groups |= map(.windows |= map(.reset_passed = false))' <<<"$parsed" >"$d/$id.product"
+        mkdir -p "$OTHERS_CACHE"
+        cp "$d/$id.product" "$cache.tmp.$$" && mv "$cache.tmp.$$" "$cache"
+        cat "$d/$id.product"
+    elif [[ -n "$cached" ]]; then
+        jq -c --argjson now "$now" --argjson p "$parsed" "$OTHERS_PRODUCT_JQ"'
+            from_cache($now) | .status = "cached" | .reason = ($p.error // "取れなかった")' <<<"$cached"
+    else
+        jq -nc --arg id "$id" --arg name "$name" --argjson p "$parsed" "$OTHERS_PRODUCT_JQ"'
+            product($id; $name) | .reason = ($p.error // "取れなかった")'
+    fi
+}
+
+others_text() {
+    TZ=Asia/Tokyo jq -r '
+        def pct: if . == null then "不明" else "\(. | round)%" end;
+        def at: if . == null then "" else (strflocaltime("%-m/%-d %-H:%M") + " リセット") end;
+        "取得: \(.fetched_at | strflocaltime("%-H:%M"))",
+        (.products[] |
+            "\(.name)\(if .plan then "（\(.plan)）" else "" end)"
+            + (if .status == "unknown" then "  不明（\(.reason)）"
+               elif .status == "cached" then "  \(.as_of | strflocaltime("%-H:%M")) 時点の控え（\(.reason)）"
+               else "" end),
+            (.groups[] | (if .name then "  \(.name)" else empty end),
+                (.windows[] | "    \(.name)  \(.used_percent | pct)  "
+                    + (if .reset_passed then "リセット時刻を過ぎた控え" else (.resets_at | at) end))),
+            (if (.reset_credits // 0) > 0 then "  リセット残り \(.reset_credits)" else empty end),
+            (if .raw then "  未解釈の JSON: \(.raw)" else empty end))'
+}
+
+OTHERS_TMP="" OTHERS_PIDS=""
+
+others_cleanup() {
+    local p
+    for p in $OTHERS_PIDS; do kill "$p" 2>/dev/null || true; done
+    [[ -n "$OTHERS_TMP" ]] && rm -rf "$OTHERS_TMP"
+    return 0
+}
+
+cmd_others() {
+    local json=0 fresh=0 a now id p files=()
+    for a in "$@"; do
+        case "$a" in
+            --json) json=1 ;;
+            --fresh) fresh=1 ;;
+            *) die "知らない引数: $a（cam others [--json] [--fresh]）" ;;
+        esac
+    done
+    now=${CAM_TEST_NOW:-$(date +%s)}
+    OTHERS_TMP=$(mktemp -d)
+    trap others_cleanup EXIT
+    trap 'exit 143' TERM INT
+    for id in "${OTHERS_IDS[@]}"; do
+        others_product "$id" "$now" "$fresh" "$OTHERS_TMP" >"$OTHERS_TMP/$id.json" &
+        OTHERS_PIDS="$OTHERS_PIDS $!"
+    done
+    for p in $OTHERS_PIDS; do wait "$p" || true; done
+    OTHERS_PIDS=""
+    for id in "${OTHERS_IDS[@]}"; do
+        jq -e 'type == "object"' "$OTHERS_TMP/$id.json" >/dev/null 2>&1 \
+            || jq -nc --arg id "$id" "$OTHERS_PRODUCT_JQ"' product($id; $id) | .reason = "cam が結果を組み立てられなかった"' >"$OTHERS_TMP/$id.json"
+        files+=("$OTHERS_TMP/$id.json")
+    done
+    if [[ $json == 1 ]]; then
+        jq -c -s --argjson now "$now" '{fetched_at: $now, products: .}' "${files[@]}"
+    else
+        jq -c -s --argjson now "$now" '{fetched_at: $now, products: .}' "${files[@]}" | others_text
+    fi
+}
+
 case "${1:-}" in
     add) shift; cmd_add "$@" ;;
     refresh) shift; cmd_refresh "$@" ;;
@@ -3047,6 +3305,7 @@ case "${1:-}" in
     token) shift; cmd_token "$@" ;;
     auto) shift; cmd_auto "$@" ;;
     usage) shift; cmd_usage "$@" ;;
+    others) shift; cmd_others "$@" ;;
     list|ls) cmd_list ;;
     sync) shift; cmd_sync "$@" ;;
     trust) trust_cwd ;;
@@ -3064,6 +3323,8 @@ cam: Claude Code をアカウントごとのコマンドで起動する
                             （起動した時の権限の指定を引き継ぐ。先に cam re --install-hook で hook を入れる）
   cam usage [--json]        各コマンドの使用率と、cam auto が選ぶコマンド
                             （--json --refresh はメニューバー用。期限切れで値の分からないコマンドを更新して出す）
+  cam others [--json]       Codex・agy・Grok のプランの使用枠（メニューバー用。cam auto は見ない）
+                            （60秒以内に取った控えがあればそれを出す。--fresh で取り直す）
   cam refresh [名前...]     期限切れのトークンを Claude Code 本体に更新させる
                             （名前を省くと、期限切れか期限5分以内のコマンドを全部）
   cam sync <名前> [--trust] 共有リンクと MCP を同期（起動時に自動で行う）
