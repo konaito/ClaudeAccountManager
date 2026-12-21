@@ -440,7 +440,7 @@ sl agent s1 0 "$H5" 0 "$D5" $((NOW - 60))
 usage_json
 check "21. リセット前の窓の 0% は 1% として読む" "$(acct '[.five_hour, .seven_day]')" '[1,1]'
 
-# 22. 同じ窓の観測が複数あれば大きいほう。リセットを過ぎた値は捨てる。観測した時刻は新しい transcript
+# 22. 同じ5時間枠の観測が複数あれば大きいほう。リセットを過ぎた値は捨てる。観測した時刻は新しい transcript
 st_setup
 sl agent s1 40 "$H5" 50 "$D5" $((NOW - 600))
 sl agent s2 45 "$H5" 49 "$D5" $((NOW - 1200))
@@ -452,6 +452,46 @@ check "22. 観測した時刻は新しいほうの transcript" "$(acct .as_of)" 
 sl agent s4 70 $((NOW + 4 * 3600)) 20 $((NOW + 6 * DAY)) $((NOW - 900))
 usage_json
 check "22. リセット前の窓が2つあれば大きいほうの値とそのリセット時刻" "$(acct '[.five_hour, .five_hour_resets_at, .seven_day, .seven_day_resets_at]')" "[71,$((NOW + 4 * 3600)),51,$D5]"
+
+# 22b. 週の枠が予定より早くリセットされ、リセット時刻は同じまま使用率だけ 0 に戻った（issue #107）。
+#      いちばん新しい5時間枠の観測だけを使い、前の5時間枠で見た 100% を捨てる
+st_setup
+sl agent s1 40 $((NOW - 9 * 3600)) 97 "$D5" $((NOW - 10 * 3600))
+sl agent s2 23 $((NOW - 3600)) 100 "$D5" $((NOW - 2 * 3600))
+sl agent s3 1 "$H5" 0 "$D5" $((NOW - 120))
+sl agent s4 0 "$H5" 0 "$D5" $((NOW - 60))
+api_ok ceo 95; api_ok main 95
+usage_json
+check "22b. 早めのリセットの後は、今の5時間枠で見た値を使う" "$(acct '[.five_hour, .seven_day, .seven_day_resets_at]')" "[2,1,$D5]"
+check "22b. cam auto の選ぶコマンドは agent" "$(jq -c '[.choice, .best]' "$tmp/json")" '["normal","agent"]'
+# 5時間枠も早めにリセットされ、前の5時間枠のリセット時刻がまだ先にある
+sl agent s2 100 $((NOW + 1800)) 100 "$D5" $((NOW - 1800))
+sl agent s3 1 $((NOW + 4 * 3600)) 0 "$D5" $((NOW - 120))
+rm -f "$SLD/s4.json"
+usage_json
+check "22b. 5時間枠も早めにリセットされ、新しいリセット時刻になれば、新しい5時間枠の値を使う" \
+    "$(acct '[.five_hour, .five_hour_resets_at, .seven_day]')" "[2,$((NOW + 4 * 3600)),1]"
+
+# 22c. 上限のアカウントを使えると判定しない側（issue #107 の直しの前から成り立つ）
+# いちばん新しい5時間枠がもうリセットを過ぎていても、週の枠はその観測を使う
+st_setup
+sl agent s1 40 $((NOW - 9 * 3600)) 90 "$D5" $((NOW - 10 * 3600))
+sl agent s2 5 $((NOW - 3600)) 100 "$D5" $((NOW - 2 * 3600))
+usage_json
+check "22c. 5時間枠がリセットを過ぎていても、週の枠の 100% は残る" "$(acct '[.five_hour, .seven_day, .seven_day_resets_at]')" "[0,100,$D5]"
+# 同じ5時間枠の中では、会話の記録の新しさによらず大きいほう（mtime は観測した時刻とは限らない）
+st_setup
+sl agent s1 98 "$H5" 100 "$D5" $((NOW - 3600))
+sl agent s2 68 "$H5" 60 "$D5" $((NOW - 60))
+usage_json
+check "22c. 同じ5時間枠では、会話の記録が古くても大きいほう" "$(acct '[.five_hour, .seven_day]')" '[99,100]'
+# 週の枠のリセット時刻が違う控えは別のアカウントの値かもしれないので、5時間枠が新しくても、上限の値を隠さない
+st_setup
+sl agent s1 100 "$H5" 100 "$D5" $((NOW - 3600))
+sl agent s2 3 $((NOW + 4 * 3600)) 4 $((NOW + 6 * DAY)) $((NOW - 60))
+usage_json
+check "22c. 週の枠のリセット時刻が違う控えの低い値は、上限の値を隠さない" \
+    "$(acct '[.five_hour, .five_hour_resets_at, .seven_day, .seven_day_resets_at]')" "[100,$H5,100,$D5]"
 
 # 23. リセットを過ぎた値しか無い枠は 0% でリセット時刻は分からない。観測が5時間より前でも値の分かるコマンドとして選ぶ
 st_setup
